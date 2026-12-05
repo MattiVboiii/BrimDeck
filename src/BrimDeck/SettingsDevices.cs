@@ -86,11 +86,12 @@ public partial class SettingsWindow
                     _app.DevicePace.Observe(devices.Showing, DateTimeOffset.UtcNow);
                     if (_app.DevicePace.Dirty) DeviceBatteryPaceStore.Save(_app.DevicePace);
                 }
+                _app.SyncDevicePaceTick();
             }
             else _app.ForgetDevicePace();
         }, help:
-            Loc.T("开启后，BrimDeck 会在本机保存设备的近期电量读数（%LocalAppData%\\BrimDeck，关闭此选项或恢复默认时清除），用来估计还能用多久、充满还需多久，并显示在展开的设备页上。不会上传任何数据。默认关闭。",
-                "When on, BrimDeck keeps recent battery readings on this PC (%LocalAppData%\\BrimDeck; cleared when this is turned off or defaults are restored) to estimate how long a device will last or take to charge, shown on the expanded devices page. Nothing is sent anywhere. Off by default.")));
+            Loc.T("根据 BrimDeck 看见该设备时电量的变化，估计还能用多久或充满还需多久。这是使用时间，不是日历上的整天。读数只保存在本机；关闭此选项会清除。",
+                "Estimates time left or time to full from how the charge changes while BrimDeck can see the device. That is usage time, not calendar days. Readings stay on this PC and are cleared when this is turned off.")));
 
         SectionTitle(Loc.T("设备", "Devices"));
         var headings = DeviceColumns(); headings.Height = 34;

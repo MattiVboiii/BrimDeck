@@ -228,7 +228,8 @@ static class PowerTests
             && PowerFormat.Watts(double.NaN) == "0.0");
         check("Format: the collapsed row's watts are three characters at most", PowerFormat.Compact(8.43) == "8.4" && PowerFormat.Compact(38.4) == "38" && PowerFormat.Compact(112.4) == "112" && PowerFormat.Compact(5000) == "999");
         check("Format: durations in the two largest units", PowerFormat.Duration(TimeSpan.FromMinutes(192)) == "3 小时 12 分" && PowerFormat.Duration(TimeSpan.FromMinutes(12)) == "12 分钟"
-            && PowerFormat.Duration(TimeSpan.FromHours(2)) == "2 小时" && PowerFormat.Duration(TimeSpan.FromSeconds(20)) == "不到 1 分钟");
+            && PowerFormat.Duration(TimeSpan.FromHours(2)) == "2 小时" && PowerFormat.Duration(TimeSpan.FromSeconds(20)) == "不到 1 分钟"
+            && PowerFormat.Duration(TimeSpan.FromHours(36)) == "1 天 12 小时" && PowerFormat.Duration(TimeSpan.FromDays(2)) == "2 天");
     }
 
     // The collapsed row's Power and Charge readings join once they give a figure, stay away on a machine that has none, and keep the

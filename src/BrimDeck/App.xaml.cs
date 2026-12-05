@@ -58,6 +58,8 @@ public partial class App : Application
     internal DeviceBatteries? Devices { get; private set; }
     // Recent charge readings while DeviceBatteryEstimates is on, for time-left / time-to-full on the devices page.
     internal DeviceBatteryPace DevicePace { get; } = new();
+    // Accrues recognized time between roster changes while estimates are on (DeviceBatteryPace.TickEvery).
+    private DispatcherTimer? _devicePaceTick;
     internal event Action? DevicesChanged;
     private readonly HashSet<MainWindow> _devicePages = [], _deviceStrips = [];
     // The panels whose collapsed row shows readings or is only hidden for now (the panel open, a notice in it, PresentMonitor): the
@@ -112,7 +114,11 @@ public partial class App : Application
         DeviceReadSwitches.Use(Settings.DeviceChoices);
         // Recent charge readings for time estimates, kept across runs while the setting is on (DeviceBatteryPaceStore).
         DeviceBatteryPaceStore.Start(folder);
-        if (Settings.DeviceBatteryEstimates) DevicePace.Load(DeviceBatteryPaceStore.Read(), DateTimeOffset.UtcNow);
+        if (Settings.DeviceBatteryEstimates)
+        {
+            DevicePace.Load(DeviceBatteryPaceStore.Read(), DateTimeOffset.UtcNow);
+            SyncDevicePaceTick();
+        }
         UseLanguage(); UseFont();
         PanelTheme.Use(Settings);
         ScheduleDaylight();
@@ -553,8 +559,26 @@ public partial class App : Application
         else if (!Settings.DeviceBatteryEstimates) ForgetDevicePace();
         DevicesChanged?.Invoke();
     }
+    // Starts the recognition tick while estimates are on; stops it when they are off (ForgetDevicePace).
+    internal void SyncDevicePaceTick()
+    {
+        if (!Settings.DeviceBatteryEstimates) { _devicePaceTick?.Stop(); return; }
+        if (_devicePaceTick is null)
+        {
+            _devicePaceTick = new DispatcherTimer(DispatcherPriority.Background) { Interval = DeviceBatteryPace.TickEvery };
+            _devicePaceTick.Tick += DevicePaceTick;
+        }
+        if (!_devicePaceTick.IsEnabled) _devicePaceTick.Start();
+    }
+    private void DevicePaceTick(object? sender, EventArgs e)
+    {
+        if (!Settings.DeviceBatteryEstimates || Devices is not { } devices) return;
+        DevicePace.Observe(devices.Showing, DateTimeOffset.UtcNow);
+        if (DevicePace.Dirty) ThreadPool.QueueUserWorkItem(_ => DeviceBatteryPaceStore.Save(DevicePace));
+    }
     internal void ForgetDevicePace()
     {
+        _devicePaceTick?.Stop();
         DevicePace.Clear();
         DeviceBatteryPaceStore.Erase();
     }
