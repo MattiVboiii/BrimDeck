@@ -195,20 +195,20 @@ public sealed class WeatherSettings
 // The parts of the collapsed notch and capsule that are put in order, left to right. The cover stays at the left; Music places
 // only the title or lyric. Saved as numbers, so new members go at the end. Agents is no longer a part of its own: the coding
 // agents show within Notices (the notices, MainWindow.CompactAttention.cs); a saved order that names it drops it. Agenda: the
-// planner's event, to-dos and note of today (MainWindow.CompactAgenda.cs). Agent (fork): Cursor Composer live status while a turn
-// is active (Matti/MainWindow.CursorAgent.cs); appended after Weather so older saved numbers stay stable.
+// planner's event, to-dos and note of today (MainWindow.CompactAgenda.cs). Agent was a fork-only Cursor Composer badge (value 11);
+// a saved order that names it is dropped.
 public enum CompactPart { Rings, Music, Monitor, Equalizer, Clock, Transfer, Devices, Notices, Agents, Agenda, Weather, Agent }
 public static class CompactParts
 {
     // The order of new settings and of restoring the defaults: the weather after the planner, then the equalizer and the clock,
-    // the clock at the very end. Cursor Agent (fork) joins after the devices.
-    public static IReadOnlyList<CompactPart> Default { get; } = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Agent, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather, CompactPart.Equalizer, CompactPart.Clock];
+    // the clock at the very end.
+    public static IReadOnlyList<CompactPart> Default { get; } = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather, CompactPart.Equalizer, CompactPart.Clock];
     // The order in which parts missing from a saved file are added after its own. A file saved before the equalizer and the clock
     // were put in order adds them after its parts, the clock last, where they stood; the devices' batteries (1.3.0) and then the
-    // notices' count join last, and after them the planner's part. Cursor Agent (fork) joins last among the named parts.
-    private static readonly IReadOnlyList<CompactPart> Missing = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather, CompactPart.Agent];
+    // notices' count join last, and after them the planner's part.
+    private static readonly IReadOnlyList<CompactPart> Missing = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather];
     // Each known part once, in the saved order; a part missing from the file takes its place after the others.
-    public static List<CompactPart> Normalize(IEnumerable<CompactPart>? order) => [.. (order ?? []).Where(part => Enum.IsDefined(part) && part != CompactPart.Agents).Concat(Missing).Distinct()];
+    public static List<CompactPart> Normalize(IEnumerable<CompactPart>? order) => [.. (order ?? []).Where(part => Enum.IsDefined(part) && part is not (CompactPart.Agents or CompactPart.Agent)).Concat(Missing).Distinct()];
 }
 // Saved settings keep the number, so a new style goes at the end. 1 was the two-line style, the time over the date; the date is
 // now a setting of its own (ClockDate), and SettingsMigrations turns that style into the minimal one with the date below.
@@ -1052,8 +1052,6 @@ public sealed class DeckSettings
     public bool SettingsWindowMaximized { get; set; }
     // A quota that rises into the warning or critical level sends a level-1 notice (QuotaNotices).
     public bool QuotaAlerts { get; set; } = true;
-    // Fork: show Cursor Composer activity on the usage column and as CompactPart.Agent while a turn is active.
-    public bool CursorAgentLive { get; set; } = true;
     // Also reads the Claude Code and Codex CLI session records inside WSL distributions. Off by default: it starts stopped distributions.
     public bool IncludeWsl { get; set; }
     // Dynamic notices (see Notices/). Each profile has two switches of its own, both on by default: arriving notices show on its
@@ -1146,8 +1144,6 @@ public sealed class DeckSettings
     public bool ShowsMonitor(CompactStyle style) => style switch { CompactStyle.Notch => NotchMonitor, CompactStyle.Capsule => CapsuleMonitor, _ => false };
     public bool ShowsWeather(CompactStyle style) => style switch { CompactStyle.Notch => NotchWeather, CompactStyle.Capsule => CapsuleWeather, _ => false };
     public bool ShowsDevices(CompactStyle style) => style switch { CompactStyle.Notch => NotchDevices, CompactStyle.Capsule => CapsuleDevices, _ => false };
-    // Fork: Cursor agent activity uses one switch for both styles (CursorAgentLive); the part only paints while a turn is active.
-    public bool ShowsAgent(CompactStyle style) => CursorAgentLive && style is CompactStyle.Notch or CompactStyle.Capsule;
     // The coding agents show within the notices' part (NoticeStripAgents). The notices' count needs the notices page, which a
     // click on it opens.
     public bool ShowsAgents(CompactStyle style) => NoticeStripAgents && style switch { CompactStyle.Notch => NotchNotices, CompactStyle.Capsule => CapsuleNotices, _ => false };

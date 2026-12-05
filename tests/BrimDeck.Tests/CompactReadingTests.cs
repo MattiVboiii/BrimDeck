@@ -216,23 +216,22 @@ internal static class CompactReadingTests
     // The order of the collapsed parts: defaults, migrations from pre-equalizer/clock files, per-style copies and round-trips.
     private static void PartOrder(Action<string, bool> check)
     {
-        CompactPart[] standard = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Agent, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather, CompactPart.Equalizer, CompactPart.Clock];
+        CompactPart[] standard = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather, CompactPart.Equalizer, CompactPart.Clock];
         var fresh = new DeckSettings();
         check("Compact parts: default order and default visibility for notch and capsule",
             fresh.NotchOrder.SequenceEqual(standard) && fresh.CapsuleOrder.SequenceEqual(standard) && CompactParts.Default.SequenceEqual(standard)
             && new[] { CompactStyle.Notch, CompactStyle.Capsule }.All(style => (fresh.NotchSummary, fresh.CapsuleSummary, fresh.NotchMusic, fresh.CapsuleMusic) == (true, true, true, true)
                 && fresh.ShowsWeather(style) && fresh.ShowsEqualizer(style) && fresh.ShowsClock(style) && !fresh.ShowsMonitor(style) && !fresh.ShowsDevices(style)
-                && fresh.ShowsAgent(style) && fresh.CursorAgentLive
                 && (style == CompactStyle.Notch ? (fresh.NotchTransfer, fresh.NotchNotices, fresh.NotchAgenda) : (fresh.CapsuleTransfer, fresh.CapsuleNotices, fresh.CapsuleAgenda)) == (false, false, false)));
 
         var odd = Read("""{"AppVersion":"0.1.0","NotchOrder":[2,99,2,0]}""");
         var older = Read("""{"AppVersion":"1.2.2","NotchOrder":[1,2,0]}""");
         var moved = Read("""{"AppVersion":"1.2.3","NotchOrder":[4,0,3,1,2]}""");
         check("Compact order: drops unknown/duplicate parts, appends equalizer before clock for older files, and preserves explicit order",
-            odd.NotchOrder.SequenceEqual([CompactPart.Monitor, CompactPart.Rings, CompactPart.Music, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather, CompactPart.Agent])
+            odd.NotchOrder.SequenceEqual([CompactPart.Monitor, CompactPart.Rings, CompactPart.Music, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather])
             && odd.CapsuleOrder.SequenceEqual(standard)
-            && older.NotchOrder.SequenceEqual([CompactPart.Music, CompactPart.Monitor, CompactPart.Rings, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather, CompactPart.Agent])
-            && moved.NotchOrder.SequenceEqual([CompactPart.Clock, CompactPart.Rings, CompactPart.Equalizer, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather, CompactPart.Agent]));
+            && older.NotchOrder.SequenceEqual([CompactPart.Music, CompactPart.Monitor, CompactPart.Rings, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather])
+            && moved.NotchOrder.SequenceEqual([CompactPart.Clock, CompactPart.Rings, CompactPart.Equalizer, CompactPart.Music, CompactPart.Monitor, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather]));
 
         var musicOff = Upgraded("""{"AppVersion":"1.2.2","NotchMusic":false}""");
         var split = Upgraded("""{"AppVersion":"0.0.9","CompactMusic":false}""");
@@ -255,6 +254,6 @@ internal static class CompactReadingTests
         var read = SettingsMigrations.Read(JsonSerializer.Serialize(settings));
         check("Compact order: per-style deep copy and JSON round-trip",
             settings.CompactOrder(CompactStyle.Capsule)[0] == CompactPart.Music && settings.CompactOrder(CompactStyle.Notch).SequenceEqual(standard)
-            && read.CapsuleOrder.SequenceEqual([CompactPart.Music, CompactPart.Monitor, CompactPart.Rings, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather, CompactPart.Agent]));
+            && read.CapsuleOrder.SequenceEqual([CompactPart.Music, CompactPart.Monitor, CompactPart.Rings, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather]));
     }
 }

@@ -53,11 +53,15 @@ internal static class NoticeCoreTests
         var task = hub.Receive(Input("t1", app: "cli:make", title: "Build", replace: "build", progress: .1, category: NoticeCategory.Task), T0);
         var progress = hub.Receive(Input("t2", app: "cli:make", title: "Build", replace: "build", progress: .6, category: NoticeCategory.Task), T0.AddSeconds(2));
         var done = hub.Receive(Input("t3", app: "cli:make", title: "Build", replace: "build", category: NoticeCategory.Success), T0.AddSeconds(4));
+        var agentDone = hub.Receive(Input("ad1", app: "cli:Cursor", title: "Done", replace: "agent-done:cursor:s1", category: NoticeCategory.Success), T0);
+        var agentDoneAgain = hub.Receive(Input("ad2", app: "cli:Cursor", title: "Done", replace: "agent-done:cursor:s1", category: NoticeCategory.Success), T0.AddSeconds(30));
         check("Hub: replace key updates progress quietly, re-presents on finish, scopes by app, and never dedups identical text",
             progress is { Receipt: NoticeReceipt.Updated, Present: false } && progress.Notice == task.Notice
             && done is { Receipt: NoticeReceipt.Updated, Present: true } && task.Notice!.Progress is null && task.Notice.Category == NoticeCategory.Success
             && hub.Receive(Input("t4", app: "cli:other", replace: "build"), T0).Receipt == NoticeReceipt.Accepted
-            && hub.Receive(Input("x1"), T0).Receipt == NoticeReceipt.Accepted && hub.Receive(Input("x2"), T0).Receipt == NoticeReceipt.Accepted);
+            && hub.Receive(Input("x1"), T0).Receipt == NoticeReceipt.Accepted && hub.Receive(Input("x2"), T0).Receipt == NoticeReceipt.Accepted
+            && agentDone is { Receipt: NoticeReceipt.Accepted, Present: true }
+            && agentDoneAgain is { Receipt: NoticeReceipt.Updated, Present: true } && agentDoneAgain.Notice == agentDone.Notice);
 
         rules["windows:Muted"] = new NoticeAppRule { Key = "windows:Muted", Level = NoticeLevel.Silent };
         rules["windows:Off"] = new NoticeAppRule { Key = "windows:Off", Enabled = false };

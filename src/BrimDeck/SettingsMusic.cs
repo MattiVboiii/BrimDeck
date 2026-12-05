@@ -105,8 +105,6 @@ public sealed partial class SettingsWindow
                 Loc.T("显示文件中转里的文件数量，没有文件时不显示。单击直接展开到剪贴板与文件中转页。", "Shows how many files the file transfer holds, and nothing while it is empty. Clicking it opens the clipboard and file transfer page.")),
             CompactPart.Weather => (Loc.T("天气", "Weather"), S.ShowsWeather(style), null),
             CompactPart.Devices => (Loc.T("设备电量", "Device batteries"), S.ShowsDevices(style), null),
-            CompactPart.Agent => (Loc.T("Cursor 代理", "Cursor agent"), S.ShowsAgent(style),
-                Loc.T("仅在 Cursor 代理运行时显示。开关与用量页的 Cursor 代理活动共用。", "Shows only while a Cursor agent turn is active. Shares the Cursor agent activity switch on the usage page.")),
             CompactPart.Notices => (Loc.T("通知", "Notices"), style == CompactStyle.Notch ? S.NotchNotices : S.CapsuleNotices, null),
             CompactPart.Agenda => (Loc.T("计划", "Planner"), style == CompactStyle.Notch ? S.NotchAgenda : S.CapsuleAgenda, null),
             _ => (Loc.T("系统监控", "System monitor"), S.ShowsMonitor(style), null)
@@ -121,7 +119,6 @@ public sealed partial class SettingsWindow
                 case CompactPart.Transfer: if (notch) s.NotchTransfer = on; else s.CapsuleTransfer = on; break;
                 case CompactPart.Weather: if (notch) s.NotchWeather = on; else s.CapsuleWeather = on; break;
                 case CompactPart.Devices: if (notch) s.NotchDevices = on; else s.CapsuleDevices = on; break;
-                case CompactPart.Agent: s.CursorAgentLive = on; break;
                 case CompactPart.Notices: if (notch) s.NotchNotices = on; else s.CapsuleNotices = on; break;
                 case CompactPart.Agenda: if (notch) s.NotchAgenda = on; else s.CapsuleAgenda = on; break;
                 default: if (notch) s.NotchMonitor = on; else s.CapsuleMonitor = on; break;

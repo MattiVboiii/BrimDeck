@@ -177,7 +177,7 @@ static class AgendaStripTests
             odd is { AgendaStripMode: AgendaStripMode.Auto, AgendaWeekStart: AgendaWeekStart.Monday, AgendaEventMinutes: 60, AgendaRemindTimed: null, AgendaRemindAllDay: null, AgendaSnoozeMinutes: 5 }
             && back is { CapsuleAgenda: true, AgendaStripMode: AgendaStripMode.All, AgendaWeekStart: AgendaWeekStart.Sunday, AgendaEventMinutes: 30, AgendaRemindTimed: null, AgendaRemindAllDay: 900, AgendaSnoozeMinutes: 15, AgendaLeftTodos: AgendaLeftTodos.Move, AgendaDoneTodos: AgendaDoneTodos.Hidden, AgendaFromNotices: false }
             && back.Copy().AgendaDoneTodos == AgendaDoneTodos.Hidden
-            && !older.NotchAgenda && older.AgendaRemindTimed == 15 && older.NotchOrder[^3] == CompactPart.Agenda && older.NotchOrder[^2] == CompactPart.Weather && older.NotchOrder[^1] == CompactPart.Agent
+            && !older.NotchAgenda && older.AgendaRemindTimed == 15 && older.NotchOrder[^2] == CompactPart.Agenda && older.NotchOrder[^1] == CompactPart.Weather
             && (int)CompactPart.Agenda == 9 && CompactParts.Default[^4] == CompactPart.Agenda
             && !Profiles.IsProfileKey(nameof(DeckSettings.AgendaStripMode)) && !Profiles.IsProfileKey(nameof(DeckSettings.AgendaFromNotices))
             && Profiles.IsProfileKey(nameof(DeckSettings.NotchAgenda)) && Profiles.IsProfileKey(nameof(DeckSettings.AgendaPage)));

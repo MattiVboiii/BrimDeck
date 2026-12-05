@@ -52,7 +52,7 @@ Collapsed notch/capsule/indicator: `MainWindow.Compact*.cs`, `Core/Collapsed*.cs
 
 ## Fork (Matti)
 
-- Prefer new code under `src/BrimDeck/Matti/` (see that folder’s README): Cursor Agent live status (`App.CursorAgent`, `CursorAgentWatcher`, `MainWindow.CursorAgent`). Upstream owns hold-click-through, usage trend chart, and device/quota notices.
+- Prefer new code under `src/BrimDeck/Matti/` (see that folder’s README). Upstream owns Agents hooks/strip, hold-click-through, usage trend chart, and device/quota notices.
 - Fork MSBuild overrides: root `Directory.Build.props`; defaults in `ForkRepositoryMetadata.targets`.
 - Branches: `main` = upstream mirror (currently v1.3.3); work lands on `matti` (`feat/*` / `fix/*` → `matti`, currently includes upstream **v1.4.0-beta.2**).
 

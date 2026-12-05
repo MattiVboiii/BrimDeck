@@ -172,7 +172,6 @@ public partial class MainWindow : Window
         InitializeDevices();
         InitializeAgenda();
         InitializeAgendaStrip();
-        AttachCursorAgentWatcher();
         InitializeResize();
         InitializeScale();
         InitializeShadow();

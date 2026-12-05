@@ -168,7 +168,6 @@ public partial class App : Application
         WindowDrags = new WindowDrags();
         Shelf = new ShelfService(folder, Dispatcher); Shelf.Apply(Settings);
         ClipboardSync = new ClipboardSyncService(this, folder); ClipboardSync.Apply();
-        StartCursorAgentWatcher();
         Deck = new MainWindow(this); MainWindow = Deck;
         Displays = Native.Displays.Current(); AssignDisplays();
         // From here each step is on its own (Step): the app keeps running after an error at the start, and one step failing
@@ -370,7 +369,6 @@ public partial class App : Application
         // What is read for the panels depends on every panel's profile, so it follows the displays.
         Shelf.Apply(ShelfSettings());
         ClipboardSync.Apply();
-        ApplyCursorAgentWatcher();
         // A panel whose collapsed row changes asks again as it is built (PresentMonitor).
         UpdateMonitorExtras();
         ApplyToDecks(styles);
@@ -793,7 +791,7 @@ public partial class App : Application
         MemBench.Uninstall();
 #endif
         DisplayPower.Uninstall(); UninstallMemorySessionWatch(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose();
-        ClipboardSync?.Dispose(); DropHelper?.Dispose(); CursorAgent?.Dispose();
+        ClipboardSync?.Dispose(); DropHelper?.Dispose();
         if (Shelf is not null) { Shelf.Exit(); Shelf.Dispose(); }
         Media?.Dispose(); _restingMedia?.Dispose(); Monitor?.Dispose(); SensorGuard.Finish(); Devices?.Dispose(); DeviceReadStore.Finish();
         DeviceBatteryPaceStore.Finish(DevicePace);

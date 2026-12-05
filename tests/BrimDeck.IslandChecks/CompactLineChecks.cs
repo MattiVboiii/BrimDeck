@@ -263,8 +263,6 @@ internal static class CompactLineChecks
         FrameworkElement Stack() => CompactStacks.Stack([(CompactStacks.Icon(null, CompactStacks.Diameter(s), s, look, "Q", Colors.Orange), 0.0)], s);
         yield return ("notices", CompactStacks.Row(Stack(), CompactStacks.Words("18", s, look.Primary), s, dpi));
         yield return ("agents", CompactStacks.Row(Stack(), CompactStacks.Words("3 个运行中", s, look.Secondary).Add("  18", CompactMusicLayout.Half(11.5 * s), look.Primary, FontWeights.SemiBold), s, dpi));
-        // Fork CompactPart.Agent: Cursor Composer running label, same CompactStacks words as the notices' count.
-        yield return ("cursor-agent", CompactStacks.Row(Stack(), CompactStacks.Words("Cursor 代理运行中", s, look.Primary), s, dpi));
         yield return ("files", CompactStacks.Tray(18, scale, dpi, look));
         // The title, in Chinese, Latin letters and figures.
         yield return ("title", new MusicMarquee { Text = "晴天 Jay 2003", Width = 120 * scale, Height = layout.TextHeight, FontSize = layout.TextFont, Middle = CompactLine.Middle(layout.TextHeight, dpi) });

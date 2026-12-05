@@ -77,7 +77,7 @@ static class DevicesPageTests
         check("Devices migration: 1.2.4 -> 1.3.0 preserves hidden devices, promotes visible Battery reading to Devices part, and leaves hidden Battery off",
             hidden.DeviceChoices.Single() is { Key: "bt:AA", Name: "Mouse", Collapsed: false, Expanded: false, Label: null }
             && hidden.CapsuleDevices && !hidden.NotchDevices && hidden.CompactReadings.All(r => r.Item != CompactMonitorItems.Battery)
-            && hidden.CapsuleOrder.TakeLast(5).SequenceEqual([CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather, CompactPart.Agent])
+            && hidden.CapsuleOrder.TakeLast(4).SequenceEqual([CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather])
             && hidden.DeviceWarningPercent == 30 && !unshown.CapsuleDevices && !unshown.NotchDevices);
 
         static DeviceBattery Device(string key, string name, int? percent, DeviceKind kind = DeviceKind.Mouse) => new(key, name, kind, DeviceSource.Bluetooth, percent);
@@ -166,6 +166,6 @@ static class DevicesPageTests
         var older = CompactMonitor.Normalize([new CompactReading { Item = CompactMonitorItems.Cpu }, new CompactReading { Item = CompactMonitorItems.Battery }]);
         check("Devices strip: retired Battery reading is dropped and Devices part joins default order",
             older.All(r => r.Item != CompactMonitorItems.Battery) && !CompactMonitor.Order.Contains(CompactMonitorItems.Battery) && (CompactMonitor.Every & CompactMonitorItems.Battery) == 0
-            && CompactParts.Normalize([CompactPart.Clock, CompactPart.Rings]).TakeLast(5).SequenceEqual([CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather, CompactPart.Agent]));
+            && CompactParts.Normalize([CompactPart.Clock, CompactPart.Rings]).TakeLast(4).SequenceEqual([CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather]));
     }
 }

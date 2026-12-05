@@ -40,23 +40,15 @@ Publishing (`scripts/Publish-Release.ps1`) passes the same values into `installe
 
 Keep this list short when you add more fork behavior:
 
-| File                                                  | Why                                                                                             |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `src/BrimDeck/Updates/GitHubUpdates.cs`               | Read repository URL and installer AppId from assembly metadata.                                 |
-| `src/BrimDeck/BrimDeck.csproj`                        | Import `ForkRepositoryMetadata.targets`.                                                        |
-| `installer/BrimDeck.iss`                              | Optional Inno defines for AppId, publisher URLs, and data folder (upstream defaults unchanged). |
-| `scripts/Publish-Release.ps1`                         | Pass fork MSBuild properties into the installer build.                                          |
-| `.github/workflows/release.yml`                       | Guard release publishing so only `MoFeng2223/BrimDeck` runs it.                                 |
-| `src/BrimDeck.Core/Settings.cs`                       | `CursorAgentLive` / `CompactPart.Agent` / `ShowsAgent` for the fork Cursor indicator.           |
-| `src/BrimDeck/App.xaml.cs`                            | Start / apply / dispose the Cursor Agent watcher.                                               |
-| `src/BrimDeck/MainWindow.xaml.cs`                     | Attach Cursor Agent watcher on each panel.                                                      |
-| `src/BrimDeck/MainWindow.Music.cs`                    | Compact-row case for `CompactPart.Agent`.                                                       |
-| `src/BrimDeck/MainWindow.CompactColumn.cs`            | Column layout case for `CompactPart.Agent`.                                                     |
-| `src/BrimDeck/MainWindow.Hover.cs`                    | Hover target for the Cursor Agent badge.                                                        |
-| `src/BrimDeck/UsagePanel.cs`                          | Cursor Agent chip on the usage column.                                                          |
-| `src/BrimDeck/SettingsWindow.cs` / `SettingsMusic.cs` | Cursor Agent activity toggle and compact-order row.                                             |
+| File                                    | Why                                                                                             |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `src/BrimDeck/Updates/GitHubUpdates.cs` | Read repository URL and installer AppId from assembly metadata.                                 |
+| `src/BrimDeck/BrimDeck.csproj`          | Import `ForkRepositoryMetadata.targets`.                                                        |
+| `installer/BrimDeck.iss`                | Optional Inno defines for AppId, publisher URLs, and data folder (upstream defaults unchanged). |
+| `scripts/Publish-Release.ps1`           | Pass fork MSBuild properties into the installer build.                                          |
+| `.github/workflows/release.yml`         | Guard release publishing so only `MoFeng2223/BrimDeck` runs it.                                 |
 
-New fork-only files: `Directory.Build.props`, `src/BrimDeck/ForkRepositoryMetadata.targets`, `src/BrimDeck/Matti/`, `src/BrimDeck.Core/CursorAgentActivity.cs`, `.github/workflows/upstream-sync.yml`, `scripts/Get-RepositoryBuildProperties.ps1`, `scripts/Update-Local.ps1`, `update-local.cmd`, and this `FORK.md`.
+New fork-only files: `Directory.Build.props`, `src/BrimDeck/ForkRepositoryMetadata.targets`, `src/BrimDeck/Matti/`, `.github/workflows/upstream-sync.yml`, `scripts/Get-RepositoryBuildProperties.ps1`, `scripts/Update-Local.ps1`, `update-local.cmd`, and this `FORK.md`.
 
 Settings UI still links to upstream GitHub in a few places (`SettingsWindow.cs`); that is intentional so feedback and community links stay on the upstream project.
 

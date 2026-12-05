@@ -1,3 +1,5 @@
+using BrimDeck.Core.Agents;
+
 namespace BrimDeck.Core.Notices;
 
 public enum NoticeReceipt { Accepted, Updated, Duplicate, Filtered }
@@ -177,7 +179,9 @@ public sealed class NoticeHub
                 || existing.Progress is not null && (input.Progress is null || input.Progress >= 1) || existing.Body != body && input.Progress is null
                 || input.Level == NoticeLevel.Persistent && (existing.Level != NoticeLevel.Persistent || !existing.SourcePresent)
                 // Sent again to be answered: it shows again, as a new question would.
-                || input.Awaited;
+                || input.Awaited
+                // A finished turn reuses the session's Done key with the same title; each turn still shows.
+                || AgentKeys.Done(input.ReplaceKey) is not null;
             existing.InstanceKey = input.InstanceKey;
             existing.AppName = input.AppName; existing.Title = title; existing.Body = body;
             existing.IconRef = input.IconRef ?? existing.IconRef; existing.Picture = input.Picture ?? existing.Picture; existing.Category = input.Category; existing.Priority = priority;
