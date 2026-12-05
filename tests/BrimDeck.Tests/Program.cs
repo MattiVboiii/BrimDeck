@@ -128,6 +128,7 @@ try
     ConfigBackupTests.Run(root, Check);
     MemoryModeTests.Run(Check);
     OffPeakTests.Run(root, Check);
+    QuotaPaceTests.Run(Check);
     UsageTrendTests.Run(Check);
     FullscreenRuleTests.Run(Check);
     IndicatorCapsuleTests.Run(Check);
