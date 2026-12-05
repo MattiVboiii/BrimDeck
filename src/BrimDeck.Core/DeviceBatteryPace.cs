@@ -8,11 +8,7 @@ public readonly record struct DeviceBatteryEstimate(TimeSpan? TimeLeft, TimeSpan
 
 // Remembers recent charge readings per device while the setting is on, and turns a same-mode slope into an estimate. Fed from
 // the devices' existing reports only: it never asks a device for anything further. Kept across runs in device-battery-pace.json
-// (DeviceBatteryPaceStore) while the setting stays on; cleared when it is turned off.
-//
-// The slope uses recognized time only: each Observe while the device is in the list adds the short gap since it was last seen
-// (MaxAway). Gaps longer than that (BrimDeck closed, devices not watched, or the device gone) do not count. Call Observe on a
-// steady tick while estimates are on so stable percentages still accrue recognized time.
+// (DeviceBatteryPaceStore), one file for every profile; turning the setting off keeps it, and only Clear in the settings erases it.
 public sealed class DeviceBatteryPace
 {
     public const int MaxSamples = 48;
@@ -20,22 +16,14 @@ public sealed class DeviceBatteryPace
     // A discharge that has barely moved is noise on a mouse that reports in whole percents; charging usually moves faster.
     public static readonly TimeSpan MinDischargeSpan = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan MinChargeSpan = TimeSpan.FromMinutes(2);
-    // How often the app should call Observe while estimates are on, so recognition keeps accruing between percent changes.
-    public static readonly TimeSpan TickEvery = TimeSpan.FromSeconds(30);
-    // Longer than this since the device was last seen: BrimDeck was away or the device left the list; do not count that gap.
-    public static readonly TimeSpan MaxAway = TimeSpan.FromMinutes(2);
-    // Older pace files have no activeHours; wall gaps up to this many hours are treated as recognized when loading them.
-    private const double LegacyGapHours = 3;
-    // A 1 % bump from a reconnect or a coarse meter is noise; more than that starts a new slope.
-    public const int ReverseSlackPercent = 1;
+    // Keyboards and some mice last for weeks on a charge.
+    public static readonly TimeSpan Longest = TimeSpan.FromDays(60);
 
     private sealed class SampleRow
     {
         public DateTimeOffset At { get; set; }
         public int Percent { get; set; }
         public bool Charging { get; set; }
-        // Null in files written before recognized-time tracking.
-        public double? ActiveHours { get; set; }
     }
     private sealed class DeviceRow
     {
@@ -43,24 +31,20 @@ public sealed class DeviceBatteryPace
         public List<SampleRow> Samples { get; set; } = [];
     }
 
-    private readonly record struct Sample(DateTimeOffset At, int Percent, bool Charging, double ActiveHours);
+    private readonly record struct Sample(DateTimeOffset At, int Percent, bool Charging);
 
     private readonly Dictionary<string, List<Sample>> _series = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, DateTimeOffset> _lastSeen = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, double> _activeHours = new(StringComparer.Ordinal);
     private readonly object _gate = new();
 
     // Set when the kept samples changed; cleared by Serialize.
     public bool Dirty { get; private set; }
 
-    // Drops every kept reading. The file is erased by DeviceBatteryPaceStore when the setting is turned off.
+    // Drops every kept reading (Clear readings in the settings); DeviceBatteryPaceStore.Erase removes the file.
     public void Clear()
     {
         lock (_gate)
         {
             _series.Clear();
-            _lastSeen.Clear();
-            _activeHours.Clear();
             Dirty = false;
         }
     }
@@ -71,19 +55,12 @@ public sealed class DeviceBatteryPace
         lock (_gate)
         {
             _series.Clear();
-            _lastSeen.Clear();
-            _activeHours.Clear();
-            foreach (var (key, list) in Parse(json, now))
-            {
-                _series[key] = list;
-                _activeHours[key] = list[^1].ActiveHours;
-            }
+            foreach (var (key, list) in Parse(json, now)) _series[key] = list;
             Dirty = false;
         }
     }
 
-    // Accrues recognized time for devices currently in the list, and records a sample when percent or charging changed.
-    // Earlier / asleep / stepped readings are skipped. Call on each roster change and on TickEvery while estimates are on.
+    // Records a sample when a device's percent or charging state changed. Earlier / asleep / stepped readings are skipped.
     public void Observe(IReadOnlyList<DeviceBattery> devices, DateTimeOffset now)
     {
         lock (_gate)
@@ -98,96 +75,87 @@ public sealed class DeviceBatteryPace
                 bool charging = device.Charging;
                 if (!_series.TryGetValue(key, out var list)) _series[key] = list = [];
                 if (Trim(list, now)) Dirty = true;
-
-                double active = _activeHours.TryGetValue(key, out var hours) ? hours : list.Count > 0 ? list[^1].ActiveHours : 0;
-                if (_lastSeen.TryGetValue(key, out var lastSeen))
-                {
-                    var gap = now - lastSeen;
-                    if (gap > TimeSpan.Zero && gap <= MaxAway) active += gap.TotalHours;
-                }
-                _lastSeen[key] = now;
-                _activeHours[key] = active;
-
                 if (list.Count > 0)
                 {
                     var last = list[^1];
                     if (last.Percent == percent && last.Charging == charging) continue;
                 }
-                list.Add(new Sample(now, percent, charging, active));
+                list.Add(new Sample(now, percent, charging));
                 if (list.Count > MaxSamples) list.RemoveRange(0, list.Count - MaxSamples);
                 Dirty = true;
             }
-            foreach (var key in _lastSeen.Keys.Where(key => !seen.Contains(key)).ToList()) _lastSeen.Remove(key);
             foreach (var key in _series.Keys.Where(key => !seen.Contains(key)).ToList())
             {
                 if (Trim(_series[key], now)) Dirty = true;
-                if (_series[key].Count == 0)
-                {
-                    _series.Remove(key);
-                    _activeHours.Remove(key);
-                    Dirty = true;
-                }
+                if (_series[key].Count == 0) { _series.Remove(key); Dirty = true; }
             }
         }
     }
 
-    public DeviceBatteryEstimate Of(DeviceBattery device, DateTimeOffset now)
+    public DeviceBatteryEstimate Of(DeviceBattery device, DateTimeOffset now) => Estimate(device, now).Estimate;
+
+    // Collecting: the readings in the device's present mode are still too few or too short for a slope. A full battery on its
+    // charger, an empty one, or a slope too slow or out of range gives no estimate and is not collecting either.
+    private (DeviceBatteryEstimate Estimate, bool Collecting) Estimate(DeviceBattery device, DateTimeOffset now)
     {
-        if (!Eligible(device)) return default;
+        if (!Eligible(device)) return (default, false);
+        bool charging = device.Charging;
+        int percent = Devices.Clamp(device.Lowest!.Value);
+        if (charging ? percent >= 100 : percent <= 0) return (default, false);
         lock (_gate)
         {
-            if (!_series.TryGetValue(device.Key, out var list)) return default;
+            if (!_series.TryGetValue(device.Key, out var list)) return (default, true);
             Trim(list, now);
-            bool charging = device.Charging;
-            var mode = new List<Sample>();
-            for (int i = list.Count - 1; i >= 0; i--)
-            {
-                if (list[i].Charging != charging) break;
-                mode.Add(list[i]);
-            }
-            if (mode.Count < 2) return default;
-            mode.Reverse();
-            int percent = Devices.Clamp(device.Lowest!.Value);
-            return FromPoints(Session(mode, charging), charging, percent) ?? default;
+            // The latest run of samples in the device's present mode: a plug or unplug starts a new slope, and so does a rise while
+            // not charging (a device that reports no charging state, charged on its cable, or charged while BrimDeck was not reading).
+            int from = list.Count;
+            while (from > 0 && list[from - 1].Charging == charging && (charging || from == list.Count || list[from - 1].Percent >= list[from].Percent))
+                from--;
+            if (list.Count - from < 2) return (default, true);
+            var last = list[^1];
+            int differs = from;
+            while (differs < list.Count && list[differs].Percent == last.Percent) differs++;
+            if (differs == list.Count) return (default, true);
+            var start = list[differs];
+            var span = last.At - start.At;
+            if (span < (charging ? MinChargeSpan : MinDischargeSpan)) return (default, true);
+            double rate = (last.Percent - start.Percent) / span.TotalHours;
+            if (charging)
+                return (rate < 0.5 ? default : new(null, Bounded(TimeSpan.FromHours((100 - percent) / rate))), false);
+            return (rate > -0.05 ? default : new(Bounded(TimeSpan.FromHours(percent / -rate)), null), false);
         }
     }
 
-    // The detail line's estimate, or that readings are still being collected while the setting is on; null when this device
-    // cannot be estimated (no level, asleep, earlier, or stepped).
+    // The detail line's estimate, or that readings are still being collected; null when there is nothing to say (the device cannot
+    // be estimated, or the readings give no estimate).
     public string? Status(DeviceBattery device, DateTimeOffset now)
     {
-        if (!Eligible(device)) return null;
-        var estimate = Of(device, now);
+        var (estimate, collecting) = Estimate(device, now);
         if (estimate.TimeToFull is { } full)
-            return Loc.T("约 " + PowerFormat.Duration(full) + " 充满", "~" + PowerFormat.Duration(full) + " to full");
+            return Loc.T("约 " + Span(full) + " 充满", "~" + Span(full) + " to full");
         if (estimate.TimeLeft is { } left)
-            return Loc.T("约 " + PowerFormat.Duration(left) + " 可用", "~" + PowerFormat.Duration(left) + " left");
-        return Loc.T("正在收集电量数据…", "Collecting battery data…");
+            return Loc.T("约 " + Span(left) + " 可用", "~" + Span(left) + " left");
+        return collecting ? Loc.T("正在收集电量数据…", "Collecting battery data…") : null;
+    }
+
+    // Under a day as the power page shows it ("3 小时 12 分"); longer in days and hours, as an estimate runs up to Longest.
+    private static string Span(TimeSpan time)
+    {
+        if (time < TimeSpan.FromDays(1)) return PowerFormat.Duration(time);
+        int hours = (int)Math.Round(time.TotalHours), days = hours / 24, rest = hours % 24;
+        return rest == 0 ? Loc.T($"{days} 天", $"{days} d") : Loc.T($"{days} 天 {rest} 小时", $"{days} d {rest} h");
     }
 
     public string Serialize()
     {
         lock (_gate)
         {
-            // Stamp accrued recognition onto the latest sample so a restart does not lose time since the last percent change.
-            foreach (var (key, list) in _series)
-            {
-                if (list.Count == 0 || !_activeHours.TryGetValue(key, out var active)) continue;
-                var last = list[^1];
-                if (active > last.ActiveHours) list[^1] = last with { ActiveHours = active };
-            }
             Dirty = false;
             var rows = _series.OrderBy(pair => pair.Key, StringComparer.Ordinal)
                 .Select(pair => new DeviceRow
                 {
                     Key = pair.Key,
-                    Samples = [.. pair.Value.Select(sample => new SampleRow
-                    {
-                        At = sample.At,
-                        Percent = sample.Percent,
-                        Charging = sample.Charging,
-                        ActiveHours = sample.ActiveHours
-                    })]
+                    Samples = [.. pair.Value.Select(sample => new SampleRow { At = sample.At, Percent = sample.Percent, Charging = sample.Charging })]
                 }).ToList();
             return JsonSerializer.Serialize(rows, Options);
         }
@@ -210,24 +178,10 @@ public sealed class DeviceBatteryPace
             foreach (var row in rows.Where(row => row is { Key.Length: > 0 }).Take(256))
             {
                 var list = new List<Sample>();
-                bool legacy = false;
-                foreach (var sample in (row.Samples ?? []).Where(sample => sample.Percent is >= 0 and <= 100).Take(MaxSamples))
-                {
-                    legacy |= sample.ActiveHours is null;
-                    list.Add(new Sample(sample.At, sample.Percent, sample.Charging, sample.ActiveHours ?? 0));
-                }
+                // A file edited by hand or cut short can hold null samples; they are skipped, never thrown on at start.
+                foreach (var sample in (row.Samples ?? []).Where(sample => sample is { Percent: >= 0 and <= 100 }).Take(MaxSamples))
+                    list.Add(new Sample(sample.At, sample.Percent, sample.Charging));
                 list.Sort((a, b) => a.At.CompareTo(b.At));
-                if (legacy && list.Count > 0)
-                {
-                    double active = 0;
-                    list[0] = list[0] with { ActiveHours = 0 };
-                    for (int i = 1; i < list.Count; i++)
-                    {
-                        var gap = list[i].At - list[i - 1].At;
-                        if (gap > TimeSpan.Zero) active += Math.Min(gap.TotalHours, LegacyGapHours);
-                        list[i] = list[i] with { ActiveHours = active };
-                    }
-                }
                 Trim(list, now);
                 if (list.Count > MaxSamples) list.RemoveRange(0, list.Count - MaxSamples);
                 if (list.Count > 0) series[row.Key] = list;
@@ -235,44 +189,6 @@ public sealed class DeviceBatteryPace
         }
         catch (JsonException) { }
         return series;
-    }
-
-    // The newest suffix that still moves with the mode. A reverse bump, or a percent step with no recognized time
-    // between the samples (device was away), starts a new slope.
-    private static List<Sample> Session(List<Sample> mode, bool charging)
-    {
-        int start = mode.Count - 1;
-        for (int i = mode.Count - 2; i >= 0; i--)
-        {
-            if (mode[i + 1].ActiveHours <= mode[i].ActiveHours) break;
-            int delta = mode[i + 1].Percent - mode[i].Percent;
-            if (charging ? delta < -ReverseSlackPercent : delta > ReverseSlackPercent) break;
-            start = i;
-        }
-        return mode.GetRange(start, mode.Count - start);
-    }
-
-    private static DeviceBatteryEstimate? FromPoints(List<Sample> points, bool charging, int percent)
-    {
-        if (points.Count < 2) return null;
-        var last = points[^1];
-        int first = -1;
-        for (int i = 0; i < points.Count; i++)
-        {
-            if (points[i].Percent != last.Percent) { first = i; break; }
-        }
-        if (first < 0) return null;
-        double hours = last.ActiveHours - points[first].ActiveHours;
-        var min = charging ? MinChargeSpan : MinDischargeSpan;
-        if (hours * 3600 < min.TotalSeconds || hours <= 0) return null;
-        double rate = (last.Percent - points[first].Percent) / hours;
-        if (charging)
-        {
-            if (rate < 0.5 || percent >= 100) return null;
-            return new(null, TimeSpan.FromHours((100 - percent) / rate));
-        }
-        if (rate > -0.05 || percent <= 0) return null;
-        return new(TimeSpan.FromHours(percent / -rate), null);
     }
 
     private static bool Eligible(DeviceBattery device)
@@ -287,6 +203,8 @@ public sealed class DeviceBatteryPace
         list.RemoveRange(0, drop);
         return true;
     }
+
+    private static TimeSpan? Bounded(TimeSpan time) => time > TimeSpan.Zero && time <= Longest ? time : null;
 
     private static readonly JsonSerializerOptions Options = new()
     {

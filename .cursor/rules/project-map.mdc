@@ -27,11 +27,12 @@ Windows 11 Dynamic Island (C# / WPF / .NET 10). Solution: `BrimDeck.sln`. Fork n
 
 | Page              | UI                                                           | Core / Native                                                                                                    |
 | ----------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| Usage             | `UsagePanel.cs`, `ModelDetails.cs`, `Matti/UsageTrendGraph`  | `UsageService.cs`, `*Usage.cs`, `QuotaRing.cs`, `UsageTrend.cs`                                                  |
+| Usage             | `UsagePanel.cs`, `ModelDetails.cs`, `UsageTrendGraph.cs`     | `UsageService.cs`, `*Usage.cs`, `QuotaRing.cs`, `UsageTrend.cs`                                                  |
 | Music             | `MainWindow.Music*.cs`, `Music*.cs`, `MusicLyricsPreview`    | `Music.cs`, `MusicLayout.cs`, `Media*.cs`, `Native/*Media*`, `*ControlWindow.cs`                                 |
 | Monitor           | `Monitor*.cs`, `MonitorView.Grid`, `SettingsMonitorGrid`     | `Monitor*.cs`, `ExpandedGrid.cs`, `CpuSensors.cs`, `Native/CpuProvider.cs`, `GpuProvider.cs`, `SystemSampler.cs` |
 | Clipboard / shelf | `MainWindow.Shelf*.cs`, `Shelf*.cs`, `SettingsClipboardSync` | `Shelf.cs`, `ShelfRules.cs`, `Native/ClipboardWatch.cs`, `ClipboardSync/*`, `ClipboardSyncService*.cs`           |
 | Devices           | `Devices*.cs`, `DeviceStrip.cs`                              | `Devices.cs`, `DeviceReads.cs`, `PhoneLinkCard.cs`, `Brands/`, `Native/*Batteries.cs`, `PhoneLinkBatteries.cs`   |
+| Notices / agents  | `MainWindow.Notice*.cs`, `Notice*.cs`, `MainWindow.Agent*`   | `Core/Notices/`, `QuotaNotices.cs`, `DeviceNotices.cs`, `AgentCenter`                                            |
 
 Collapsed notch/capsule/indicator: `MainWindow.Compact*.cs`, `Core/Collapsed*.cs`, `Compact*.cs`.
 
@@ -51,9 +52,9 @@ Collapsed notch/capsule/indicator: `MainWindow.Compact*.cs`, `Core/Collapsed*.cs
 
 ## Fork (Matti)
 
-- Prefer new code under `src/BrimDeck/Matti/` (see that folder’s README): click-through hold, Cursor Agent indicator, usage trend graph, expanded quota alerts.
+- Prefer new code under `src/BrimDeck/Matti/` (see that folder’s README): Cursor Agent live status (`App.CursorAgent`, `CursorAgentWatcher`, `MainWindow.CursorAgent`). Upstream owns hold-click-through, usage trend chart, and device/quota notices.
 - Fork MSBuild overrides: root `Directory.Build.props`; defaults in `ForkRepositoryMetadata.targets`.
-- Branches: `main` = upstream mirror (currently v1.3.3); work lands on `matti` (`feat/*` / `fix/*` → `matti`).
+- Branches: `main` = upstream mirror (currently v1.3.3); work lands on `matti` (`feat/*` / `fix/*` → `matti`, currently includes upstream **v1.4.0-beta.2**).
 
 ## Search tips
 

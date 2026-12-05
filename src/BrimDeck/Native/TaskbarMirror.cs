@@ -33,7 +33,8 @@ internal sealed class TaskbarMirror : IDisposable
     private const string ClassName = "BrimDeckTaskbarMirror";
     // The island in screen physical pixels: whether it reaches into a lifted taskbar decides whether a lens is needed. The
     // reach is the island with room for its resize grips while the pointer is near or a resize runs: the lens shows that much.
-    private readonly Func<Rect?> _strip, _reach;
+    private readonly Func<Rect?> _strip;
+    private readonly Func<Rect, Rect?> _reach;
     private readonly Func<bool> _wanted;
     // Puts the panel back above a taskbar that has come down to band 1, before the lenses leave.
     private readonly Action _raise;
@@ -45,24 +46,18 @@ internal sealed class TaskbarMirror : IDisposable
     private readonly Func<IntPtr, Point, bool> _hit;
     private readonly Func<IntPtr, uint, Point, int, bool> _pointer;
     // The lenses' places follow the panel's window and the taskbar; their pictures follow on their own.
-    // ~15 Hz is enough to follow the island and hover; 30 Hz was mostly idle Win32 work while a lens was up.
-    private readonly DispatcherTimer _frame = new() { Interval = TimeSpan.FromMilliseconds(66) };
+    private readonly DispatcherTimer _frame = new() { Interval = TimeSpan.FromMilliseconds(33) };
     // The taskbar is lifted a moment after the flyout takes the foreground, so a foreground change is followed by a few
     // quick checks; the order watch alone looks only every 400 ms.
     private readonly DispatcherTimer _follow = new() { Interval = TimeSpan.FromMilliseconds(80) };
     private int _followTicks;
     private readonly Lens _panelLens;
     private readonly Dictionary<IntPtr, Lens> _popupLenses = [];
-    private bool _shown, _unavailable;
-    // Last island places Track already followed: LayoutUpdated fires often during animation, and Covered is Win32 work.
-    private Rect? _trackedStrip, _trackedReach;
-    // While no lens is up, Covered() is only probed this often; WinEvents / Follow still ask at once.
-    private long _lastProbeAt;
-    private const int ProbeIdleMs = 1000;
+    private bool _shown, _unavailable, _trackDirty;
     // False once a band call is found missing or refused.
     public bool Available => !_unavailable;
 
-    public TaskbarMirror(Func<Rect?> strip, Func<Rect?> reach, Func<bool> wanted, Action raise, Func<IntPtr> panel, Func<Rect, Rect, Rect?> topmost,
+    public TaskbarMirror(Func<Rect?> strip, Func<Rect, Rect?> reach, Func<bool> wanted, Action raise, Func<IntPtr> panel, Func<Rect, Rect, Rect?> topmost,
         Func<IntPtr, Point, bool> hit, Func<IntPtr, uint, Point, int, bool> pointer)
     {
         _strip = strip; _reach = reach; _wanted = wanted; _raise = raise; _panel = panel; _topmost = topmost; _hit = hit; _pointer = pointer;
@@ -75,37 +70,24 @@ internal sealed class TaskbarMirror : IDisposable
     // Called after each check of the panel's order.
     public void Check()
     {
+        _trackDirty = false;
         if (_unavailable) return;
-        if (!_shown)
-        {
-            if (!_wanted()) return;
-            long now = Environment.TickCount64;
-            if (now - _lastProbeAt < ProbeIdleMs) return;
-            _lastProbeAt = now;
-        }
         if (_wanted() && Covered() is { } area) Show(area);
         else if (_shown) Hide();
     }
 
-    // Called after each layout of the panel: a shown lens follows the island as it opens, closes or is resized.
+    // Called after each layout of the panel: coalesce repeated LayoutUpdated events onto one render-priority update.
     public void Track()
     {
-        if (!_shown) return;
-        var strip = _strip();
-        var reach = _reach();
-        if (strip is { } s && reach is { } r && _trackedStrip is { } ts && _trackedReach is { } tr
-            && NearlySame(s, ts) && NearlySame(r, tr)) return;
-        _trackedStrip = strip; _trackedReach = reach;
-        Check();
+        if (!_shown || _trackDirty) return;
+        _trackDirty = true;
+        _frame.Dispatcher.BeginInvoke(DispatcherPriority.Render, () => { if (_trackDirty && _shown) Check(); else _trackDirty = false; });
     }
-    private static bool NearlySame(Rect a, Rect b) =>
-        Math.Abs(a.X - b.X) < .5 && Math.Abs(a.Y - b.Y) < .5 && Math.Abs(a.Width - b.Width) < .5 && Math.Abs(a.Height - b.Height) < .5;
 
     // Called when another window takes the foreground.
     public void Follow()
     {
         if (_unavailable || _shown) return;
-        _lastProbeAt = 0;
         _followTicks = 15;
         _follow.Start();
     }
@@ -122,7 +104,7 @@ internal sealed class TaskbarMirror : IDisposable
     // (_topmost, DeckSettings.ForceTopmost); null when none.
     private Rect? Covered()
     {
-        if (_strip() is not { } strip || _reach() is not { } window) return null;
+        if (_strip() is not { } strip || _reach(strip) is not { } window) return null;
         Rect? area = _topmost(strip, window);
         try
         {
@@ -160,30 +142,35 @@ internal sealed class TaskbarMirror : IDisposable
         Conceal(_panelLens);
         foreach (var lens in _popupLenses.Values) Conceal(lens);
         _popupLenses.Clear();
-        _trackedStrip = _trackedReach = null;
         _shown = false;
     }
 
     // The panel's own topmost pop-ups — its menus, tooltips and detail windows — lie above the panel but in band 1, so one that
     // reaches into the covered part is covered too; it gets a lens of its own, above the panel's.
+    private readonly HashSet<IntPtr> _seenPopups = [];
+    private readonly List<IntPtr> _gonePopups = [];
     private void ShowPopups(Rect area)
     {
         var panel = _panel();
         _popups.Clear();
         EnumThreadWindows(GetCurrentThreadId(), _collectPopup, IntPtr.Zero);
-        var seen = new HashSet<IntPtr>();
+        _seenPopups.Clear();
         foreach (var popup in _popups)
         {
             if (popup == panel || Lenses.ContainsKey(popup) || !IsWindowVisible(popup) || (GetWindowLongPtr(popup, -20).ToInt64() & 0x8) == 0) continue;
             if (!GetWindowRect(popup, out var r) || !Overlaps(area, ToRect(r))) continue;
-            seen.Add(popup);
+            _seenPopups.Add(popup);
             if (!_popupLenses.TryGetValue(popup, out var lens)) _popupLenses[popup] = lens = new Lens(this);
             Place(lens, popup, ToRect(r), above: true);
         }
-        foreach (var gone in _popupLenses.Keys.Where(popup => !seen.Contains(popup)).ToList())
+        if (_popupLenses.Count == 0) return;
+        _gonePopups.Clear();
+        foreach (var popup in _popupLenses.Keys) if (!_seenPopups.Contains(popup)) _gonePopups.Add(popup);
+        foreach (var gone in _gonePopups)
         {
             Conceal(_popupLenses[gone]);
             _popupLenses.Remove(gone);
+            if (_hooked.Remove(gone)) HwndSource.FromHwnd(gone)?.RemoveHook(TargetMessages);
         }
     }
 
@@ -427,8 +414,11 @@ internal sealed class TaskbarMirror : IDisposable
     public void Dispose()
     {
         _frame.Stop(); _follow.Stop();
+        _trackDirty = false;
         Hide();
-        if (_inputHooked) InputManager.Current.PreProcessInput -= KeepForwarded;
+        if (_inputHooked) { InputManager.Current.PreProcessInput -= KeepForwarded; _inputHooked = false; }
+        foreach (var hwnd in _hooked) HwndSource.FromHwnd(hwnd)?.RemoveHook(TargetMessages);
+        _hooked.Clear();
         if (_panelLens.Window != IntPtr.Zero) Destroy(_panelLens);
     }
 

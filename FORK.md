@@ -34,7 +34,7 @@ Publishing (`scripts/Publish-Release.ps1`) passes the same values into `installe
 
 ## Upstream sync status
 
-`main` fast-forwards from [MoFeng2223/BrimDeck](https://github.com/MoFeng2223/BrimDeck) `main`. Last merged into `matti`: upstream **v1.3.3** (indicator opens as notch/capsule, pointer-section page open, monitor grid layout, WeType file share, config backup, many new AI quotas, more device brands, lyric/word highlight work, and related fixes). See `releases/1.3.3.md`.
+`main` fast-forwards from [MoFeng2223/BrimDeck](https://github.com/MoFeng2223/BrimDeck) `main`. Last merged into `matti`: upstream **v1.4.0-beta.2** (notices, coding agents, mail, weather, planner, and related work). Fork-only Cursor Agent live status stays on `matti` under `src/BrimDeck/Matti/`. Upstream hold-click-through and device/quota notices replace older fork copies of those features.
 
 ## Upstream files this fork intentionally touches
 
@@ -47,18 +47,16 @@ Keep this list short when you add more fork behavior:
 | `installer/BrimDeck.iss`                              | Optional Inno defines for AppId, publisher URLs, and data folder (upstream defaults unchanged). |
 | `scripts/Publish-Release.ps1`                         | Pass fork MSBuild properties into the installer build.                                          |
 | `.github/workflows/release.yml`                       | Guard release publishing so only `MoFeng2223/BrimDeck` runs it.                                 |
-| `src/BrimDeck/App.xaml.cs`                            | Start Cursor Agent watcher alongside upstream clipboard sync.                                   |
-| `src/BrimDeck/Native/WindowsHost.cs`                  | Keep fork quiet/busy poll intervals with upstream occupied/`_taken` handling.                   |
-| `src/BrimDeck/SettingsWindow.cs`                      | Reset both upstream `Occupied` and fork `ClickThroughHold` defaults.                            |
-| `src/BrimDeck/App.Hotkeys.cs`                         | Bare ClickThrough keys (Esc, …) observe instead of RegisterHotKey so other apps keep the key.   |
-| `src/BrimDeck/MainWindow.ClickThrough.cs`             | Hold pass-through with upstream shadow pass-around; `ReservesEscape` for bare Esc observer.     |
-| `src/BrimDeck/MainWindow.xaml.cs`                     | Cursor Agent watcher + motion init; keep quota-alert sizing with indicator morph.               |
-| `src/BrimDeck/MainWindow.Music.cs`                    | Compact agent badge with upstream monitor free/matrix strip args.                               |
-| `src/BrimDeck/ModelDetails.cs`                        | Usage trend chart inside upstream `RowsInView` list.                                            |
-| `src/BrimDeck/UsagePanel.cs`                          | Quota tooltip hooks.                                                                            |
-| `src/BrimDeck/Monitor*.cs`, `Native/SystemSampler.cs` | Monitor performance and sampling tweaks (keep layered redraw with free/used memory).            |
+| `src/BrimDeck.Core/Settings.cs`                       | `CursorAgentLive` / `CompactPart.Agent` / `ShowsAgent` for the fork Cursor indicator.           |
+| `src/BrimDeck/App.xaml.cs`                            | Start / apply / dispose the Cursor Agent watcher.                                               |
+| `src/BrimDeck/MainWindow.xaml.cs`                     | Attach Cursor Agent watcher on each panel.                                                      |
+| `src/BrimDeck/MainWindow.Music.cs`                    | Compact-row case for `CompactPart.Agent`.                                                       |
+| `src/BrimDeck/MainWindow.CompactColumn.cs`            | Column layout case for `CompactPart.Agent`.                                                     |
+| `src/BrimDeck/MainWindow.Hover.cs`                    | Hover target for the Cursor Agent badge.                                                        |
+| `src/BrimDeck/UsagePanel.cs`                          | Cursor Agent chip on the usage column.                                                          |
+| `src/BrimDeck/SettingsWindow.cs` / `SettingsMusic.cs` | Cursor Agent activity toggle and compact-order row.                                             |
 
-New fork-only files: `Directory.Build.props`, `src/BrimDeck/ForkRepositoryMetadata.targets`, `src/BrimDeck/Matti/`, `.github/workflows/upstream-sync.yml`, `scripts/Get-RepositoryBuildProperties.ps1`, `scripts/Update-Local.ps1`, `update-local.cmd`, and this `FORK.md`.
+New fork-only files: `Directory.Build.props`, `src/BrimDeck/ForkRepositoryMetadata.targets`, `src/BrimDeck/Matti/`, `src/BrimDeck.Core/CursorAgentActivity.cs`, `.github/workflows/upstream-sync.yml`, `scripts/Get-RepositoryBuildProperties.ps1`, `scripts/Update-Local.ps1`, `update-local.cmd`, and this `FORK.md`.
 
 Settings UI still links to upstream GitHub in a few places (`SettingsWindow.cs`); that is intentional so feedback and community links stay on the upstream project.
 
