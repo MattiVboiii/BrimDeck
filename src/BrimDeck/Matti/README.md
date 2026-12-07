@@ -15,4 +15,4 @@ Upstream replacements (do not reintroduce as fork copies):
 - Usage trend chart → upstream `UsageTrendGraph.cs`
 - Cursor Composer live badge → upstream Agents hooks / `CompactPart` notices strip (`NoticeStripAgents`)
 
-Upstream `main` is mirrored on this fork’s `main` branch and merged into `matti` when it moves (currently synced through upstream **v1.4.0-beta.2**).
+Upstream `main` is mirrored on this fork’s `main` branch and merged into `matti` when it moves (currently synced through upstream **v1.4.0**).

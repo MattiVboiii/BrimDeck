@@ -34,7 +34,7 @@ Publishing (`scripts/Publish-Release.ps1`) passes the same values into `installe
 
 ## Upstream sync status
 
-`main` fast-forwards from [MoFeng2223/BrimDeck](https://github.com/MoFeng2223/BrimDeck) `main`. Last merged into `matti`: upstream **v1.4.0-beta.2** (notices, coding agents, mail, weather, planner, and related work). Fork-only Cursor Agent live status stays on `matti` under `src/BrimDeck/Matti/`. Upstream hold-click-through and device/quota notices replace older fork copies of those features.
+`main` fast-forwards from [MoFeng2223/BrimDeck](https://github.com/MoFeng2223/BrimDeck) `main`. Last merged into `matti`: upstream **v1.4.0**. Upstream hold-click-through, Agents hooks, and device/quota notices replace older fork copies of those features.
 
 ## Upstream files this fork intentionally touches
 
