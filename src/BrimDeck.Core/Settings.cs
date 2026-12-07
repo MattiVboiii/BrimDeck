@@ -195,9 +195,8 @@ public sealed class WeatherSettings
 // The parts of the collapsed notch and capsule that are put in order, left to right. The cover stays at the left; Music places
 // only the title or lyric. Saved as numbers, so new members go at the end. Agents is no longer a part of its own: the coding
 // agents show within Notices (the notices, MainWindow.CompactAttention.cs); a saved order that names it drops it. Agenda: the
-// planner's event, to-dos and note of today (MainWindow.CompactAgenda.cs). Agent was a fork-only Cursor Composer badge (value 11);
-// a saved order that names it is dropped.
-public enum CompactPart { Rings, Music, Monitor, Equalizer, Clock, Transfer, Devices, Notices, Agents, Agenda, Weather, Agent }
+// planner's event, to-dos and note of today (MainWindow.CompactAgenda.cs).
+public enum CompactPart { Rings, Music, Monitor, Equalizer, Clock, Transfer, Devices, Notices, Agents, Agenda, Weather }
 public static class CompactParts
 {
     // The order of new settings and of restoring the defaults: the weather after the planner, then the equalizer and the clock,
@@ -208,7 +207,7 @@ public static class CompactParts
     // notices' count join last, and after them the planner's part.
     private static readonly IReadOnlyList<CompactPart> Missing = [CompactPart.Rings, CompactPart.Music, CompactPart.Monitor, CompactPart.Equalizer, CompactPart.Clock, CompactPart.Transfer, CompactPart.Devices, CompactPart.Notices, CompactPart.Agenda, CompactPart.Weather];
     // Each known part once, in the saved order; a part missing from the file takes its place after the others.
-    public static List<CompactPart> Normalize(IEnumerable<CompactPart>? order) => [.. (order ?? []).Where(part => Enum.IsDefined(part) && part is not (CompactPart.Agents or CompactPart.Agent)).Concat(Missing).Distinct()];
+    public static List<CompactPart> Normalize(IEnumerable<CompactPart>? order) => [.. (order ?? []).Where(part => Enum.IsDefined(part) && part != CompactPart.Agents).Concat(Missing).Distinct()];
 }
 // Saved settings keep the number, so a new style goes at the end. 1 was the two-line style, the time over the date; the date is
 // now a setting of its own (ClockDate), and SettingsMigrations turns that style into the minimal one with the date below.

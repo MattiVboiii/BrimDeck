@@ -5,9 +5,7 @@ using BrimDeck.Core;
 namespace BrimDeck;
 
 // Mouse pass-through (DeckSettings.ClickThrough) in the General page's Compatibility group: its switch, and under it, while it is on, whether the open
-// panel takes clicks (ClickThroughPanel) and the keyboard (ClickThroughKeyboard). Temporary hold-to-pass-through is a separate shortcut
-// (HotkeyKind.HoldClickThrough) under Settings › Shortcuts.
-// Its shortcut and the tray menu also turn sticky mode on and off; the switch follows them.
+// panel takes clicks (ClickThroughPanel) and the keyboard (ClickThroughKeyboard). Its shortcut and the tray menu also turn it on and off; the switch follows them.
 public sealed partial class SettingsWindow
 {
     private CheckBox? _clickThroughBox;
@@ -38,7 +36,7 @@ public sealed partial class SettingsWindow
         return group;
     }
 
-    // The shortcut or the tray menu turned pass-through on and off.
+    // The shortcut or the tray menu turned pass-through on or off.
     internal void ClickThroughChanged()
     {
         if (_clickThroughBox is { IsLoaded: true } box && box.IsChecked != S.ClickThrough) box.IsChecked = S.ClickThrough;
