@@ -5,6 +5,8 @@ param(
     [string]$OutputDirectory = 'artifacts/releases'
 )
 $ErrorActionPreference = 'Stop'
+# MSBuild otherwise keeps worker processes (dotnet MSBuild.dll /nodeReuse:true) after publish.
+$env:MSBUILDDISABLENODEREUSE = '1'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'ReleaseNotes.ps1')
 . (Join-Path $PSScriptRoot 'PortablePackage.ps1')
@@ -68,4 +70,7 @@ try {
     Write-Output "Release artifacts: $outputPath"
     Write-Output "Published application for validation: $publishPath"
 }
-finally { Pop-Location }
+finally {
+    & dotnet build-server shutdown 2>$null | Out-Null
+    Pop-Location
+}

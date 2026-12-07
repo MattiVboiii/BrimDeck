@@ -5,6 +5,8 @@
 # -ForceHelpers: force-rebuild brim.exe and BrimDeck.Notify.exe even when their sources look current.
 param([switch]$NoStart, [switch]$Full, [switch]$ForceHelpers)
 $ErrorActionPreference = 'Stop'
+# MSBuild otherwise keeps worker processes (dotnet MSBuild.dll /nodeReuse:true) after the build.
+$env:MSBUILDDISABLENODEREUSE = '1'
 $root = Split-Path $PSScriptRoot -Parent
 $install = Join-Path $env:LOCALAPPDATA 'Programs\BrimDeck'
 $out = Join-Path $root '.artifacts\local-update'
@@ -131,84 +133,89 @@ function Publish-AppFull {
 
 if (-not (Test-Path (Join-Path $install 'BrimDeck.exe'))) { throw "BrimDeck is not installed at $install. Run the Setup once first." }
 
-$selfContained = (Test-Path (Join-Path $install 'coreclr.dll')) -or (Test-Path (Join-Path $install 'hostfxr.dll'))
-$publishFull = $Full -or -not $selfContained
+try {
+  $selfContained = (Test-Path (Join-Path $install 'coreclr.dll')) -or (Test-Path (Join-Path $install 'hostfxr.dll'))
+  $publishFull = $Full -or -not $selfContained
 
-$sw = [Diagnostics.Stopwatch]::StartNew()
-$dotnetProps = @()
-if (Test-Path $sensors) { $dotnetProps += "-p:SensorsSha256=$((Get-FileHash $sensors -Algorithm SHA256).Hash.ToLowerInvariant())" }
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $dotnetProps = @()
+  if (Test-Path $sensors) { $dotnetProps += "-p:SensorsSha256=$((Get-FileHash $sensors -Algorithm SHA256).Hash.ToLowerInvariant())" }
 
-$from = $null
-$copyDeps = $false
-if ($publishFull) {
-  $from = Publish-AppFull
-  $copyDeps = $true
-}
-else {
-  Write-Host 'Building...' -ForegroundColor Cyan
-  & dotnet build $project -c Release --nologo -v q @dotnetProps
-  if ($LASTEXITCODE -ne 0) { throw 'Build failed, installed BrimDeck left untouched.' }
-  $from = Get-TargetDir $project
-  # A new BrimDeck*.dll (e.g. Protocol in 1.4) is missing from an older install: replace the whole tree once.
-  if (-not (Test-InstallHasAppAssemblies $from)) {
-    Write-Host 'New app assembly missing from install; doing a full swap...' -ForegroundColor Yellow
-    $publishFull = $true
+  $from = $null
+  $copyDeps = $false
+  if ($publishFull) {
     $from = Publish-AppFull
     $copyDeps = $true
   }
-}
+  else {
+    Write-Host 'Building...' -ForegroundColor Cyan
+    & dotnet build $project -c Release --nologo -v q @dotnetProps
+    if ($LASTEXITCODE -ne 0) { throw 'Build failed, installed BrimDeck left untouched.' }
+    $from = Get-TargetDir $project
+    # A new BrimDeck*.dll (e.g. Protocol in 1.4) is missing from an older install: replace the whole tree once.
+    if (-not (Test-InstallHasAppAssemblies $from)) {
+      Write-Host 'New app assembly missing from install; doing a full swap...' -ForegroundColor Yellow
+      $publishFull = $true
+      $from = Publish-AppFull
+      $copyDeps = $true
+    }
+  }
 
-$publishHelpers = Test-HelpersNeedPublish
-if ($publishHelpers) { Publish-CommandHelpers }
-else { Write-Host 'Helpers unchanged; skipping brim/Notify publish.' -ForegroundColor DarkGray }
+  $publishHelpers = Test-HelpersNeedPublish
+  if ($publishHelpers) { Publish-CommandHelpers }
+  else { Write-Host 'Helpers unchanged; skipping brim/Notify publish.' -ForegroundColor DarkGray }
 
-Write-Host 'Swapping in new build...' -ForegroundColor Cyan
-Stop-BrimDeck
-if ($publishFull) {
-  # Full publish output may not yet include helpers; copy them into $out first when built separately.
-  if ($publishHelpers -or (Test-Path (Join-Path $helperRoot 'cli\brim.exe'))) {
-    foreach ($dir in @((Join-Path $helperRoot 'cli'), (Join-Path $helperRoot 'notify'))) {
-      if (-not (Test-Path $dir)) { continue }
-      Get-ChildItem $dir -File | ForEach-Object {
-        if ($_.Name -like 'BrimDeck.Protocol.*') { return }
-        if ($_.Name -like 'BrimDeck.*' -and $_.Name -notlike 'BrimDeck.Notify.*') { return }
-        Copy-Item $_.FullName (Join-Path $out $_.Name) -Force
+  Write-Host 'Swapping in new build...' -ForegroundColor Cyan
+  Stop-BrimDeck
+  if ($publishFull) {
+    # Full publish output may not yet include helpers; copy them into $out first when built separately.
+    if ($publishHelpers -or (Test-Path (Join-Path $helperRoot 'cli\brim.exe'))) {
+      foreach ($dir in @((Join-Path $helperRoot 'cli'), (Join-Path $helperRoot 'notify'))) {
+        if (-not (Test-Path $dir)) { continue }
+        Get-ChildItem $dir -File | ForEach-Object {
+          if ($_.Name -like 'BrimDeck.Protocol.*') { return }
+          if ($_.Name -like 'BrimDeck.*' -and $_.Name -notlike 'BrimDeck.Notify.*') { return }
+          Copy-Item $_.FullName (Join-Path $out $_.Name) -Force
+        }
       }
     }
+    robocopy $out $install /E /NFL /NDL /NJH /NJS /NP /R:3 /W:1 | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "Copy failed (robocopy exit $LASTEXITCODE)." }
   }
-  robocopy $out $install /E /NFL /NDL /NJH /NJS /NP /R:3 /W:1 | Out-Null
-  if ($LASTEXITCODE -ge 8) { throw "Copy failed (robocopy exit $LASTEXITCODE)." }
-}
-else {
-  Copy-AppAssemblies $from -Deps:$copyDeps
-  Copy-CommandHelpers
-}
+  else {
+    Copy-AppAssemblies $from -Deps:$copyDeps
+    Copy-CommandHelpers
+  }
 
-if (-not $NoStart) {
-  $exe = Join-Path $install 'BrimDeck.exe'
-  # crash.log is still under %LocalAppData%\BrimDeck (App.RecordCrashes), even when fork data uses BrimDeck-Matti.
-  $crash = Join-Path $env:LOCALAPPDATA 'BrimDeck\crash.log'
-  $crashBefore = if (Test-Path $crash) { (Get-Item $crash).LastWriteTimeUtc } else { [datetime]::MinValue }
-  $proc = Start-Process $exe -PassThru
-  Write-Host 'Checking startup...' -ForegroundColor Cyan
-  $startup = [Diagnostics.Stopwatch]::StartNew()
-  # Long enough to catch OnStartup faults that land after the window host starts (missing assembly, etc.).
-  $stableMs = 1000
-  while ($startup.ElapsedMilliseconds -lt 5000) {
-    Start-Sleep -Milliseconds 100
-    if ($proc.HasExited) {
-      Write-Host (Get-CrashTail $crash) -ForegroundColor Red
-      throw "BrimDeck exited immediately (code $($proc.ExitCode)). See crash.log above."
+  if (-not $NoStart) {
+    $exe = Join-Path $install 'BrimDeck.exe'
+    # crash.log is still under %LocalAppData%\BrimDeck (App.RecordCrashes), even when fork data uses BrimDeck-Matti.
+    $crash = Join-Path $env:LOCALAPPDATA 'BrimDeck\crash.log'
+    $crashBefore = if (Test-Path $crash) { (Get-Item $crash).LastWriteTimeUtc } else { [datetime]::MinValue }
+    $proc = Start-Process $exe -PassThru
+    Write-Host 'Checking startup...' -ForegroundColor Cyan
+    $startup = [Diagnostics.Stopwatch]::StartNew()
+    # Long enough to catch OnStartup faults that land after the window host starts (missing assembly, etc.).
+    $stableMs = 1000
+    while ($startup.ElapsedMilliseconds -lt 5000) {
+      Start-Sleep -Milliseconds 100
+      if ($proc.HasExited) {
+        Write-Host (Get-CrashTail $crash) -ForegroundColor Red
+        throw "BrimDeck exited immediately (code $($proc.ExitCode)). See crash.log above."
+      }
+      if (-not (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue)) {
+        Write-Host (Get-CrashTail $crash) -ForegroundColor Red
+        throw "BrimDeck failed to stay running. See crash.log above."
+      }
+      if ((Test-Path $crash) -and (Get-Item $crash).LastWriteTimeUtc -gt $crashBefore) {
+        Write-Host (Get-CrashTail $crash) -ForegroundColor Red
+        throw "BrimDeck wrote crash.log after start (UI fault). See above."
+      }
+      if ($startup.ElapsedMilliseconds -ge $stableMs) { break }
     }
-    if (-not (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue)) {
-      Write-Host (Get-CrashTail $crash) -ForegroundColor Red
-      throw "BrimDeck failed to stay running. See crash.log above."
-    }
-    if ((Test-Path $crash) -and (Get-Item $crash).LastWriteTimeUtc -gt $crashBefore) {
-      Write-Host (Get-CrashTail $crash) -ForegroundColor Red
-      throw "BrimDeck wrote crash.log after start (UI fault). See above."
-    }
-    if ($startup.ElapsedMilliseconds -ge $stableMs) { break }
   }
+  Write-Host ("Done in {0:N0}s" -f $sw.Elapsed.TotalSeconds) -ForegroundColor Green
 }
-Write-Host ("Done in {0:N0}s" -f $sw.Elapsed.TotalSeconds) -ForegroundColor Green
+finally {
+  & dotnet build-server shutdown 2>$null | Out-Null
+}
