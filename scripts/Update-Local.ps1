@@ -5,10 +5,17 @@
 # -ForceHelpers: force-rebuild brim.exe and BrimDeck.Notify.exe even when their sources look current.
 param([switch]$NoStart, [switch]$Full, [switch]$ForceHelpers)
 $ErrorActionPreference = 'Stop'
-# MSBuild otherwise keeps worker processes (dotnet MSBuild.dll /nodeReuse:true) after the build.
-$env:MSBUILDDISABLENODEREUSE = '1'
+# Use MSBuild server during this run (.NET 10: opt-in); finally shuts servers down so none stay resident.
+$env:DOTNET_CLI_USE_MSBUILD_SERVER = '1'
+Remove-Item Env:MSBUILDDISABLENODEREUSE -ErrorAction SilentlyContinue
 $root = Split-Path $PSScriptRoot -Parent
-$install = Join-Path $env:LOCALAPPDATA 'Programs\BrimDeck'
+# Local iteration: skip analyzers (IDE still runs them) and restore when assets already exist.
+$localBuildProps = @('-p:RunAnalyzers=false', '-p:RunAnalyzersDuringBuild=false')
+# Optional overrides for non-default install / data folders (e.g. a fork with a different data subfolder).
+$install = if ($env:BRIMDECK_INSTALL_DIR) { $env:BRIMDECK_INSTALL_DIR.TrimEnd('\', '/') }
+  else { Join-Path $env:LOCALAPPDATA 'Programs\BrimDeck' }
+$dataDir = if ($env:BRIMDECK_DATA_DIR) { $env:BRIMDECK_DATA_DIR.TrimEnd('\', '/') }
+  else { Join-Path $env:LOCALAPPDATA 'BrimDeck' }
 $out = Join-Path $root '.artifacts\local-update'
 $helperRoot = Join-Path $root '.artifacts\local-helpers'
 $sensors = Join-Path $root 'artifacts\releases\BrimDeck.Sensors.exe'
@@ -19,6 +26,102 @@ $notifyProject = Join-Path $root 'src\BrimDeck.Notify\BrimDeck.Notify.csproj'
 function Get-CrashTail([string]$path) {
   if (-not (Test-Path $path)) { return '(no crash.log)' }
   return ((Get-Content $path -Tail 40) -join "`n")
+}
+
+function Write-Step([string]$message) {
+  Write-Host $message -ForegroundColor Cyan
+}
+
+function Write-StepOk([Diagnostics.Stopwatch]$step) {
+  Write-Host ("  ok ({0:N0}s)" -f $step.Elapsed.TotalSeconds) -ForegroundColor DarkGray
+}
+
+function ConvertTo-ProcessArguments([string[]]$argumentList) {
+  ($argumentList | ForEach-Object {
+    if ($_ -match '[\s"]|^$') { '"' + (($_ -replace '\\', '\\') -replace '"', '\"') + '"' } else { $_ }
+  }) -join ' '
+}
+
+function Get-DotnetTimedArgs([string[]]$dotnetArgs) {
+  $out = [System.Collections.Generic.List[string]]::new()
+  for ($i = 0; $i -lt $dotnetArgs.Count; $i++) {
+    $a = $dotnetArgs[$i]
+    if ($a -eq '-v' -or $a -eq '--verbosity') { $i++; continue }
+    if ($a -like '-v:*' -or $a -like '--verbosity=*') { continue }
+    if ($a -eq '--tl' -or $a -like '--tl:*' -or $a -like '--tl=*') { continue }
+    $out.Add($a)
+  }
+  # Keep terminal-logger timing lines even when we redirect/filter stdout.
+  $out.Add('--tl:on')
+  $out.Add('-v')
+  $out.Add('minimal')
+  return , $out.ToArray()
+}
+
+function Get-PlainConsoleText([string]$line) {
+  $s = $line
+  # OSC (incl. hyperlinks), then CSI / private modes, then leftover escapes.
+  $s = $s -replace '\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)', ''
+  $s = $s -replace '\x1b\[[0-9;?]*[ -/]*[@-~]', ''
+  $s = $s -replace '\x1b.', ''
+  return $s.Trim()
+}
+
+function Write-ModuleTiming([string]$name, [double]$seconds, [string]$color) {
+  Write-Host ("  {0,-22} {1,5:N1}s" -f $name, $seconds) -ForegroundColor $color
+}
+
+function Write-DotnetModuleLine([string]$line) {
+  $plain = Get-PlainConsoleText $line
+  if ([string]::IsNullOrWhiteSpace($plain)) { return }
+
+  if ($plain -match '^Restore complete \(([\d.,]+)s\)') {
+    Write-ModuleTiming 'restore' ([double]($Matches[1] -replace ',', '.')) 'DarkGray'
+    return
+  }
+
+  # e.g. "BrimDeck.Cli net10.0-windows win-x64 succeeded (0,8s) -> ..."
+  if ($plain -match '^(\S+)\s+.+?\s+(succeeded|failed)\s+\(([\d.,]+)s\)') {
+    $name = $Matches[1]
+    $status = $Matches[2]
+    $sec = [double]($Matches[3] -replace ',', '.')
+    $color = if ($status -eq 'failed') { 'Red' } elseif ($sec -ge 5) { 'Yellow' } else { 'DarkGray' }
+    Write-ModuleTiming $name $sec $color
+    return
+  }
+
+  if ($plain -match '(?i)(^|\s)error(\s|:)' -or $plain -match '\berror\s+[A-Z]{2}\d+') {
+    Write-Host $plain -ForegroundColor Red
+  }
+}
+
+function Invoke-DotnetTimed([string]$label, [string[]]$dotnetArgs, [string]$failMessage) {
+  Write-Step $label
+  $step = [Diagnostics.Stopwatch]::StartNew()
+  $args = Get-DotnetTimedArgs $dotnetArgs
+
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = (Get-Command dotnet).Source
+  $psi.Arguments = ConvertTo-ProcessArguments $args
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+  $psi.WorkingDirectory = $root
+
+  $p = New-Object System.Diagnostics.Process
+  $p.StartInfo = $psi
+  [void]$p.Start()
+  while ($null -ne ($line = $p.StandardOutput.ReadLine())) {
+    Write-DotnetModuleLine $line
+  }
+  $err = $p.StandardError.ReadToEnd()
+  if ($err) {
+    $err -split '\r?\n' | ForEach-Object { Write-DotnetModuleLine $_ }
+  }
+  $p.WaitForExit()
+  if ($p.ExitCode -ne 0) { throw $failMessage }
+  Write-StepOk $step
 }
 
 function Stop-BrimDeck {
@@ -58,9 +161,29 @@ function Test-InstallHasAppAssemblies([string]$from) {
 }
 
 function Get-TargetDir([string]$proj) {
-  $dir = (& dotnet msbuild $proj -nologo -getProperty:TargetDir -p:Configuration=Release).Trim()
+  # Prefer an existing Release output so we skip an extra msbuild round-trip.
+  $releaseRoot = Join-Path $root 'src\BrimDeck\bin\Release'
+  if (Test-Path $releaseRoot) {
+    $dll = Get-ChildItem $releaseRoot -Recurse -Filter 'BrimDeck.dll' -File -ErrorAction SilentlyContinue |
+      Sort-Object LastWriteTimeUtc -Descending |
+      Select-Object -First 1
+    if ($dll) { return $dll.DirectoryName }
+  }
+  $dir = (& dotnet msbuild $proj -nologo -getProperty:TargetDir -p:Configuration=Release --tl:off).Trim()
   if (-not $dir -or -not (Test-Path $dir)) { throw "Could not resolve TargetDir for $proj." }
   return $dir
+}
+
+function Get-LocalDotnetArgs([string[]]$dotnetArgs, [switch]$NoRestore) {
+  $args = [System.Collections.Generic.List[string]]::new()
+  foreach ($a in $dotnetArgs) { $args.Add([string]$a) }
+  foreach ($a in $localBuildProps) { $args.Add($a) }
+  # Only for framework build: publish -r win-x64 may still need a restore for runtime packs.
+  if ($NoRestore) {
+    $assets = Join-Path (Split-Path $project -Parent) 'obj\project.assets.json'
+    if (Test-Path $assets) { $args.Add('--no-restore') }
+  }
+  return , $args.ToArray()
 }
 
 # brim.exe / BrimDeck.Notify.exe must be self-contained like the release build: a framework-dependent
@@ -72,12 +195,12 @@ function Publish-CommandHelpers {
     @{ Project = $cliProject; Name = 'brim'; Out = (Join-Path $helperRoot 'cli') },
     @{ Project = $notifyProject; Name = 'BrimDeck.Notify'; Out = (Join-Path $helperRoot 'notify') }
   )) {
-    Write-Host ("Publishing {0}..." -f $item.Name) -ForegroundColor Cyan
-    $args = @('publish', $item.Project, '-c', 'Release', '-r', 'win-x64',
+    $args = Get-LocalDotnetArgs @(
+      'publish', $item.Project, '-c', 'Release', '-r', 'win-x64',
       '--self-contained', 'true', '-p:PublishSingleFile=false', '-p:PublishReadyToRun=false',
-      '-o', $item.Out, '--nologo', '-v', 'q')
-    & dotnet @args
-    if ($LASTEXITCODE -ne 0) { throw ("{0} publish failed, installed BrimDeck left untouched." -f $item.Name) }
+      '-o', $item.Out, '--nologo'
+    ) # publish keeps restore (RID packs)
+    Invoke-DotnetTimed ("Publishing {0}..." -f $item.Name) $args ("{0} publish failed, installed BrimDeck left untouched." -f $item.Name)
   }
 }
 
@@ -121,15 +244,14 @@ function Copy-CommandHelpers {
 
 function Publish-AppFull {
   New-Item -ItemType Directory -Force -Path $out | Out-Null
-  Write-Host 'Publishing...' -ForegroundColor Cyan
   # Local installs skip ReadyToRun: it dominates publish time and the next edit throws it away.
-  $dotnetArgs = @('publish', $project, '-c', 'Release', '-r', 'win-x64',
+  $dotnetArgs = Get-LocalDotnetArgs (@('publish', $project, '-c', 'Release', '-r', 'win-x64',
     '--self-contained', 'true', '-p:PublishSingleFile=false', '-p:PublishReadyToRun=false',
-    '-o', $out, '--nologo', '-v', 'q') + $dotnetProps
-  & dotnet @dotnetArgs
-  if ($LASTEXITCODE -ne 0) { throw 'Build failed, installed BrimDeck left untouched.' }
+    '-o', $out, '--nologo') + $dotnetProps)
+  Invoke-DotnetTimed 'Publishing BrimDeck...' $dotnetArgs 'Build failed, installed BrimDeck left untouched.'
   return $out
 }
+
 
 if (-not (Test-Path (Join-Path $install 'BrimDeck.exe'))) { throw "BrimDeck is not installed at $install. Run the Setup once first." }
 
@@ -148,13 +270,12 @@ try {
     $copyDeps = $true
   }
   else {
-    Write-Host 'Building...' -ForegroundColor Cyan
-    & dotnet build $project -c Release --nologo -v q @dotnetProps
-    if ($LASTEXITCODE -ne 0) { throw 'Build failed, installed BrimDeck left untouched.' }
+    $buildArgs = Get-LocalDotnetArgs -NoRestore (@('build', $project, '-c', 'Release', '--nologo') + $dotnetProps)
+    Invoke-DotnetTimed 'Building BrimDeck...' $buildArgs 'Build failed, installed BrimDeck left untouched.'
     $from = Get-TargetDir $project
     # A new BrimDeck*.dll (e.g. Protocol in 1.4) is missing from an older install: replace the whole tree once.
     if (-not (Test-InstallHasAppAssemblies $from)) {
-      Write-Host 'New app assembly missing from install; doing a full swap...' -ForegroundColor Yellow
+      Write-Host 'Install is missing a new app assembly; doing a full publish...' -ForegroundColor Yellow
       $publishFull = $true
       $from = Publish-AppFull
       $copyDeps = $true
@@ -163,9 +284,10 @@ try {
 
   $publishHelpers = Test-HelpersNeedPublish
   if ($publishHelpers) { Publish-CommandHelpers }
-  else { Write-Host 'Helpers unchanged; skipping brim/Notify publish.' -ForegroundColor DarkGray }
+  else { Write-Host 'Helpers unchanged.' -ForegroundColor DarkGray }
 
-  Write-Host 'Swapping in new build...' -ForegroundColor Cyan
+  Write-Step 'Installing...'
+  $installStep = [Diagnostics.Stopwatch]::StartNew()
   Stop-BrimDeck
   if ($publishFull) {
     # Full publish output may not yet include helpers; copy them into $out first when built separately.
@@ -186,14 +308,14 @@ try {
     Copy-AppAssemblies $from -Deps:$copyDeps
     Copy-CommandHelpers
   }
+  Write-StepOk $installStep
 
   if (-not $NoStart) {
     $exe = Join-Path $install 'BrimDeck.exe'
-    # crash.log is still under %LocalAppData%\BrimDeck (App.RecordCrashes), even when fork data uses BrimDeck-Matti.
-    $crash = Join-Path $env:LOCALAPPDATA 'BrimDeck\crash.log'
+    $crash = Join-Path $dataDir 'crash.log'
     $crashBefore = if (Test-Path $crash) { (Get-Item $crash).LastWriteTimeUtc } else { [datetime]::MinValue }
+    Write-Step 'Starting...'
     $proc = Start-Process $exe -PassThru
-    Write-Host 'Checking startup...' -ForegroundColor Cyan
     $startup = [Diagnostics.Stopwatch]::StartNew()
     # Long enough to catch OnStartup faults that land after the window host starts (missing assembly, etc.).
     $stableMs = 1000
@@ -213,9 +335,11 @@ try {
       }
       if ($startup.ElapsedMilliseconds -ge $stableMs) { break }
     }
+    Write-StepOk $startup
   }
   Write-Host ("Done in {0:N0}s" -f $sw.Elapsed.TotalSeconds) -ForegroundColor Green
 }
 finally {
   & dotnet build-server shutdown 2>$null | Out-Null
 }
+

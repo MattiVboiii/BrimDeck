@@ -21,7 +21,7 @@ Personal fork of [MoFeng2223/BrimDeck](https://github.com/MoFeng2223/BrimDeck). 
 
 Also: `ForkRepositoryMetadata.targets`, `GitHubUpdates.cs` (assembly metadata), `BrimDeck.csproj` import, `installer/BrimDeck.iss` optional defines, `Publish-Release.ps1` / `Get-RepositoryBuildProperties.ps1`, `release.yml` publishes only for `MoFeng2223/BrimDeck`.
 
-Local deploy: `update-local.cmd` → `scripts/Update-Local.ps1`.
+Local deploy: `update-local.cmd` → `scripts/Update-Local.ps1`. For this fork’s data folder, set `BRIMDECK_DATA_DIR` to `%LOCALAPPDATA%\BrimDeck-Matti` (see README › Local update while developing).
 
 Settings UI still links to upstream GitHub for feedback/community.
 
