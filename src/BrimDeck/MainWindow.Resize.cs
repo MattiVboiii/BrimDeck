@@ -86,6 +86,8 @@ public partial class MainWindow
     // Which form the grips take now: the open monitor page, the collapsed surface, or none (another page, a preview, hidden,
     // powering off).
     private bool PanelResizable => _expanded && !_preview && IsVisible && !IsSuppressed && !_poweringOff;
+    // The open panel's grips, its sides and bottom and the handle above the clock, unless the settings turn them off ("面板把手").
+    private bool PanelGrips => PanelResizable && Settings.PanelHandles;
     private bool CompactResizable => !_expanded && !_preview && IsVisible && !IsSuppressed && !_poweringOff && !IslandFromLine;
 
     // The island's box in the window's coordinates, where the grip layer draws.
@@ -104,10 +106,11 @@ public partial class MainWindow
     {
         if (_grips is null) return;
         if (_moveArmed) { ShowMoveGrips(); return; }
-        // Under mouse pass-through the grips are not offered, nor the collapsed ones when the settings turn them off; the resize
-        // shortcut still works.
-        var form = PanelResizable && !PanelIgnoresPointer ? ResizeGripLayer.Form.Panel
-            : CompactResizable && !ClickThrough && Settings.GripDoubleClick != GripDoubleClick.Off || Resizing && _resizeCompact ? ResizeGripLayer.Form.Compact : ResizeGripLayer.Form.None;
+        // Under mouse pass-through the grips are not offered, nor the open panel's or the collapsed ones when the settings turn
+        // them off; the resize shortcut still works.
+        // A notice covering the island takes the collapsed ones away (SetIslandCovered): dragging them would resize the island under it.
+        var form = PanelGrips && !PanelIgnoresPointer ? ResizeGripLayer.Form.Panel
+            : CompactResizable && !_islandCovered && !ClickThrough && Settings.GripDoubleClick != GripDoubleClick.Off || Resizing && _resizeCompact ? ResizeGripLayer.Form.Compact : ResizeGripLayer.Form.None;
         if (Resizing && !_resizeCompact) form = ResizeGripLayer.Form.Panel;
         _grips.Show(form, IslandBox(), GripHeaderHeight, PanelRadius, EffectiveStyle == CompactStyle.Line);
         if (form == ResizeGripLayer.Form.None && _hoverEdge != ResizeEdges.None && !Dragging && !Lifting) SetHoverEdge(ResizeEdges.None);
@@ -156,7 +159,7 @@ public partial class MainWindow
 
     private bool NearGrips(Point screen)
     {
-        if (!PanelResizable || PresentationSource.FromVisual(Stage) is null) return false;
+        if (!PanelGrips || PresentationSource.FromVisual(Stage) is null) return false;
         var area = ResizeGrips.PanelArea(IslandBox());
         var point = Stage.PointFromScreen(screen);
         return point.X >= area.X - GripSlack && point.X <= area.Right + GripSlack && point.Y >= area.Y + GripHeaderHeight && point.Y <= area.Bottom + GripSlack;
@@ -261,6 +264,13 @@ public partial class MainWindow
     // size it shows, which a smaller monitor may hold below the saved one. Returns whether it picked up a settling resize.
     private bool BeginResize(bool compact)
     {
+        RestoreFullWindowSize();
+        // A notice that shows on the island leaves it and waits for the resize to end (HoldsNotices), as for a move (EnterMoveMode).
+        if (compact)
+        {
+            if (_noticeWindow?.Item is { } shown) { _noticeWindow.HandOver(); ShowAfterBoot(shown); }
+            else if (NoticeCovering) _noticeWindow?.Abort();
+        }
         bool settling = SettlingHere(compact);
         if (_resizeSettling && !settling) { StopSpring(); FinishResize(); }
         if (!compact) { _monitorView?.CloseCard(); _detailPopup?.Close(); }

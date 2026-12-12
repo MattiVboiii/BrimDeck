@@ -445,6 +445,17 @@ internal static class Motion
         CompositionTarget.Rendering += Tick;
     }
 
+    // The frames a second the motion draws at: the display's, or half of it above 180 Hz (Tick). WPF's own animations that play
+    // in place of a step (Timeline.DesiredFrameRate, IslandNotice's rebound) keep the same pace.
+    public static int FrameRate
+    {
+        get
+        {
+            if (!_pacingCached) { (_period, _every) = Pacing(); _pacingCached = true; }
+            return Math.Max(1, (int)Math.Round(1000 / (_period * _every)));
+        }
+    }
+
     // The display's refresh period in milliseconds, from the desktop compositor, and how many of its frames make one of ours.
     // DWM_TIMING_INFO is packed to the byte and 292 bytes long; only its refresh rate is read (a ratio, after the size).
     [StructLayout(LayoutKind.Explicit, Size = 292)]
@@ -465,7 +476,18 @@ internal static class Motion
     }
     [DllImport("dwmapi")] private static extern int DwmGetCompositionTimingInfo(IntPtr window, ref DwmTimingInfo info);
 
+    private static bool _ticking;
     private static void Tick(object? sender, EventArgs e)
+    {
+        // A step can resize a layered window, which raises Rendering synchronously. A nested tick
+        // would remove entries still indexed by the outer loop, including newly started animations.
+        if (_ticking) return;
+        _ticking = true;
+        try { Advance(e); }
+        finally { _ticking = false; }
+    }
+
+    private static void Advance(EventArgs e)
     {
         // Every display frame, or every other one above 180 Hz. Drawing only every other frame at 144 Hz looked lighter, but a WPF
         // frame with nothing to draw lets the render loop fall out of step, and the next frame then came a refresh late: three

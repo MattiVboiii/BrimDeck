@@ -42,8 +42,9 @@ jobs:
         run: |
           dotnet build BrimDeck.sln -c Release
           if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
-      # Core, Media, Windows (--hosted) and the collapsed-row line check run as separate processes in parallel so wall time
-      # is roughly the slowest suite. Windows --hosted leaves out hardware the VM cannot answer for; IslandChecks is x64.
+      # Core, Media, Windows (--hosted), IslandChecks (line / placement / agent-icons) and panel text backdrops run as
+      # separate processes in parallel so wall time is roughly the slowest suite. Windows --hosted leaves out hardware
+      # the VM cannot answer for; IslandChecks is x64.
       - name: Checks
         timeout-minutes: 15
         run: ./scripts/Run-Checks.ps1 -NoBuild

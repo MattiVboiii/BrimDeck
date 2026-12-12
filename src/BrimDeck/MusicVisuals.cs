@@ -35,6 +35,26 @@ internal static class MusicVisuals
         var canvas = new Canvas { Width = 24, Height = 24 }; canvas.Children.Add(path);
         return new Viewbox { Width = size, Height = size, Child = canvas };
     }
+    // The four speakers, parsed once and frozen: the icon is drawn again whenever the level crosses a third or the look changes.
+    private static readonly Geometry[] SpeakerShapes = [.. new[]
+    {
+        " M 14.5,10 L 18.5,14 M 18.5,10 L 14.5,14",
+        " M 13.5,9.5 Q 15,12 13.5,14.5",
+        " M 13.5,9.5 Q 15,12 13.5,14.5 M 16.5,7.5 Q 18.5,12 16.5,16.5",
+        " M 13.5,9.5 Q 15,12 13.5,14.5 M 16.5,7.5 Q 18.5,12 16.5,16.5 M 19.5,5.5 Q 22,12 19.5,18.5"
+    }.Select(waves => { var shape = Geometry.Parse("M 3,9 H 6.5 L 11,5 V 19 L 6.5,15 H 3 Z" + waves); shape.Freeze(); return shape; })];
+    // The player's own volume: a speaker whose right side carries one more wave for each level of three, and a cross when it
+    // is silent: none up to 30%, one up to 70%, then all three.
+    internal static FrameworkElement VolumeIcon(double level, double size, Brush brush, PanelLook look)
+    {
+        var path = new Path
+        {
+            Data = SpeakerShapes[level <= .001 ? 0 : level < .30 ? 1 : level < .70 ? 2 : 3], Stroke = brush, StrokeThickness = 1.8,
+            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round
+        };
+        var canvas = new Canvas { Width = 24, Height = 24 }; canvas.Children.Add(path);
+        return new Viewbox { Width = size, Height = size, Child = canvas };
+    }
     // `under` is the artwork already on screen when the cover changes: it stays beneath the new picture so the page never
     // blinks through the placeholder, and the caller fades the new picture in over it (Tag holds the picture to animate).
     internal static Border Cover(BitmapSource? image, double size, double radius, bool outlined = false, PanelLook? look = null, BitmapSource? under = null)
@@ -234,13 +254,6 @@ internal static class MusicVisuals
         r += m; g += m; b += m;
         return Look.Readable(Color.FromRgb((byte)(r * 255), (byte)(g * 255), (byte)(b * 255)));
     }
-    // The state of a move's clock as the scrolling regions plan their turns with it (CycleTurn).
-    internal static MoveClock MoveClockOf(Clock clock) => clock.CurrentState switch
-    {
-        ClockState.Active => MoveClock.Active,
-        ClockState.Filling => MoveClock.Filling,
-        _ => clock.CurrentTime is null ? MoveClock.Waiting : MoveClock.None
-    };
 }
 
 // The bars change every frame. They are redrawn into a retained drawing, so a frame costs
@@ -382,33 +395,31 @@ internal sealed class MusicMarquee : FrameworkElement
     private string _text = "";
     private double _fontSize = 11.5, _overflow, _fadeWidth = -1;
     private FormattedText? _formatted;
-    // The scroll's cycle (MarqueeCycle), null until the text first scrolls. The rests are waited out on a timer (_turn) and a
-    // clock runs only while the text glides (_glide): one clock repeating the whole cycle ticked at 60 frames a second through
-    // the rests too, for as long as a song played. _since is when the scroll last went on (Eased.Now), NaN while it is held;
-    // _elapsed is how long the cycle had then run in all, not wrapped, so its laps can be counted (MarqueeCycle.Done).
+    // The scroll's cycle (MarqueeCycle), null until the text first scrolls. The rests are waited out on a timer (_turn), and the
+    // text moves only while it glides, on the shared row clock (RowFrames, MemoryPlan.GlideFrames): WPF animation clocks for the
+    // glide made the layered window compose at the display's refresh rate. _since is when the scroll last went on (Eased.Now),
+    // NaN while it is held; _elapsed is how long the cycle had then run in all, not wrapped, so its laps can be counted
+    // (MarqueeCycle.Done).
     private MarqueeCycle? _scroll;
     private PromptTimer? _turn;
-    private ClockGroup? _glide;
-    private CycleStretch? _glideMove;
+    private bool _gliding;
     private double _since = double.NaN, _elapsed;
     private bool _scrolling, _running, _hovered, _rested;
-    // With Laps set (the collapsed row's title), the text scrolls that many whole cycles and then rests at its start until the
+    // With Laps set (the collapsed row's title), the text scrolls the memory mode's laps (MemoryPlan.ScrollLaps), counted again at
+    // each turn so a change of the mode applies to a scroll under way, and then rests at its start until the
     // text changes or Replay is called; Rested starts it there. Without (the open page's lyric), it scrolls for as long as it may.
     public bool Laps { get; init; }
     public bool Rested { get => _rested; init => _rested = value; }
     // Where the middle of the text lies below the element's top: the collapsed row's title is centred on the row's midline
-    // (CompactLine), each piece by its own ink (CompactText), as the figures beside it are. Without one the line box is centred in
+    // (CompactLine), each piece by the ink of its kind (CompactText), as the figures beside it are. Without one the line box is centred in
     // the height.
     public double? Middle { get; init; }
     // Raised once the laps are done, so the window can keep the text resting when the row is built again.
     public event Action? Finished;
-    // Raised when the glide's clock starts and when it lets go: while it runs, WPF draws a frame every refresh anyway.
-    public event Action<bool>? Gliding;
-    public bool IsGliding => _glide is not null;
     public MusicMarquee()
     {
         Loaded += (_, _) => UpdateAnimation();
-        Unloaded += (_, _) => { _hovered = false; ResetAnimation(); };
+        Unloaded += (_, _) => { _hovered = false; ResetAnimation(); _karaokeBmp = null; _karaokeMask = null; _karaokePaintedX = double.NaN; };
         IsVisibleChanged += (_, _) => UpdateAnimation();
         MouseEnter += (_, _) => { _hovered = true; UpdateAnimation(); };
         MouseLeave += (_, _) => { _hovered = false; UpdateAnimation(); };
@@ -493,7 +504,7 @@ internal sealed class MusicMarquee : FrameworkElement
             if (ReferenceEquals(_foreground, value)) return;
             _foreground = value; _karaokeFaded = null; _karaokeColor = null;
             // The cached text carries the old brush, and with InkFade so do the faded ends: both are made again on the next draw.
-            _formatted = null; _faded = false; _drawnFirst = -1; _drawnRow = -1;
+            _formatted = null; _faded = false; _drawnFirst = -1; _drawnRow = -1; _karaokeMask = null; _karaokePaintedX = double.NaN;
             if (_inkFade) _fadeWidth = -1;
             Painter.InvalidateVisual();
         }
@@ -580,8 +591,19 @@ internal sealed class MusicMarquee : FrameworkElement
     private Color? _sweepColor, _sweepFaded;
     private double _sweepSoft = double.NaN;
     // Where the line starts in the drawing and the first character (or wrapped row) drawn with the sweep's brush.
-    private double _drawnOrigin, _drawnScale = 1;
+    private double _drawnOrigin, _drawnScale = 1, _compactWidth = -1;
     private int _drawnFirst = -1, _drawnRow = -1;
+    private bool IsCompactSingleLine => Middle is not null && !Wrap && Tail.Length == 0;
+    // Direct WriteableBitmap karaoke path for compact single-line lyrics (solid foreground, with or without InkFade):
+    // rasterizes glyph coverage once per line and updates only the narrow horizontal pixel band that moved on each sweep
+    // or marquee scroll tick (zero OpacityMask, zero InvalidateVisual per character, zero per-frame allocations).
+    private CompactText.KaraokeMask? _karaokeMask;
+    private WriteableBitmap? _karaokeBmp;
+    private double _karaokePaintedX = double.NaN;
+    private double _karaokeShiftX = double.NaN, _karaokeLeftOff = double.NaN, _karaokeRightOff = double.NaN;
+    private bool CanUseKaraokeBitmap => IsCompactSingleLine && Foreground is SolidColorBrush && (_ink is null || _inkFade);
+    private RectangleGeometry? _clipRect;
+    private Size _clipSize;
     // True once the eased sweep has converged on the latest target (lets KaraokeFrame unhook during interludes/rests).
     public bool SweepSettled => _sweepReady && Math.Abs(_sweep - _karaoke.Sung) < .002;
     // Every frame the window samples the player's continuous position and hands the target here. The drawn position eases
@@ -622,9 +644,9 @@ internal sealed class MusicMarquee : FrameworkElement
             PlaceSweep(wrapFrom);
             return;
         }
-        if (!_faded || _formatted is null || _edges is not { } edges || edges.Length != total + 1 || _drawnFirst < 0) { Painter.InvalidateVisual(); return; }
+        if (!_faded || (_formatted is null && _compactWidth < 0) || _edges is not { } edges || edges.Length != total + 1 || _drawnFirst < 0) { Painter.InvalidateVisual(); return; }
         var (first, from) = SweepAt(edges);
-        if (LitByInk && first != _drawnFirst) { Painter.InvalidateVisual(); return; }
+        if (_karaokeMask is null && LitByInk && first != _drawnFirst) { Painter.InvalidateVisual(); return; }
         PlaceSweep(from);
     }
     private (int Row, double From) WrapSweepAt(double[] edges, double[] rights, (int Start, int End, double MinLeft, double MaxRight)[] rows)
@@ -669,7 +691,139 @@ internal sealed class MusicMarquee : FrameworkElement
     private void PlaceSweep(double from)
     {
         double x = Math.Round((_drawnOrigin + from) * _drawnScale) / _drawnScale;
+        if (_karaokeMask is { } mask && _karaokeBmp is not null)
+        {
+            PaintKaraokeBand(mask, x, full: false);
+            return;
+        }
         if (_sweepShift.X != x) _sweepShift.X = x;
+    }
+
+    private unsafe void PaintKaraokeBand(CompactText.KaraokeMask mask, double sweepDipX, bool full)
+    {
+        if (_karaokeBmp is not { } bmp) return;
+        double edgePx = sweepDipX * mask.ScaleX - mask.OriginLeftPx;
+        double softPx = Math.Max(1.0, SweepSoft * mask.ScaleX);
+        if (!full && Math.Abs(edgePx - _karaokePaintedX) < 0.25) return;
+        int w = mask.Width, h = mask.Height;
+        int x0, x1;
+        if (full || double.IsNaN(_karaokePaintedX))
+        {
+            x0 = 0; x1 = w;
+        }
+        else
+        {
+            double lo = Math.Min(_karaokePaintedX, edgePx) - 2;
+            double hi = Math.Max(_karaokePaintedX, edgePx) + softPx + 2;
+            x0 = Math.Clamp((int)Math.Floor(lo), 0, w);
+            x1 = Math.Clamp((int)Math.Ceiling(hi), 0, w);
+            if (x0 >= x1) { _karaokePaintedX = edgePx; return; }
+        }
+        _karaokePaintedX = edgePx;
+        if (full) { _karaokeShiftX = _shift.X; _karaokeLeftOff = _left.Offset; _karaokeRightOff = _right.Offset; }
+        PaintKaraokeColumns(bmp, mask, edgePx, softPx, x0, x1, -1, -1);
+    }
+
+    private void PaintKaraokeScrollEdges(CompactText.KaraokeMask mask)
+    {
+        if (_karaokeBmp is not { } bmp || !_inkFade || _fadeWidth <= 0 || double.IsNaN(_karaokePaintedX)) return;
+        double shiftX = _shift.X, leftOff = _left.Offset, rightOff = _right.Offset;
+        if (shiftX == _karaokeShiftX && leftOff == _karaokeLeftOff && rightOff == _karaokeRightOff) return;
+        int w = mask.Width;
+        double softPx = Math.Max(1.0, SweepSoft * mask.ScaleX);
+        if (double.IsNaN(_karaokeShiftX) || Math.Abs(shiftX - _karaokeShiftX) > EdgeWidth * 2)
+        {
+            _karaokeShiftX = shiftX; _karaokeLeftOff = leftOff; _karaokeRightOff = rightOff;
+            PaintKaraokeColumns(bmp, mask, _karaokePaintedX, softPx, 0, w, -1, -1);
+            return;
+        }
+        double scale = mask.ScaleX, origin = mask.OriginLeftPx, fw = _fadeWidth;
+        double oldLeft0 = -_karaokeShiftX * scale - origin;
+        double newLeft0 = -shiftX * scale - origin;
+        double oldLeft1 = (_karaokeLeftOff * fw - _karaokeShiftX) * scale - origin;
+        double newLeft1 = (leftOff * fw - shiftX) * scale - origin;
+        int lx0 = Math.Clamp((int)Math.Floor(Math.Min(oldLeft0, newLeft0)) - 2, 0, w);
+        int lx1 = Math.Clamp((int)Math.Ceiling(Math.Max(oldLeft1, newLeft1)) + 2, 0, w);
+
+        double oldRight0 = (_karaokeRightOff * fw - _karaokeShiftX) * scale - origin;
+        double newRight0 = (rightOff * fw - shiftX) * scale - origin;
+        double oldRight1 = (fw - _karaokeShiftX) * scale - origin;
+        double newRight1 = (fw - shiftX) * scale - origin;
+        int rx0 = Math.Clamp((int)Math.Floor(Math.Min(oldRight0, newRight0)) - 2, 0, w);
+        int rx1 = Math.Clamp((int)Math.Ceiling(Math.Max(oldRight1, newRight1)) + 2, 0, w);
+
+        _karaokeShiftX = shiftX; _karaokeLeftOff = leftOff; _karaokeRightOff = rightOff;
+        if (lx1 >= rx0 && lx0 < lx1 && rx0 < rx1) { lx1 = Math.Max(lx1, rx1); rx0 = rx1 = -1; }
+        PaintKaraokeColumns(bmp, mask, _karaokePaintedX, softPx, lx0, lx1, rx0, rx1);
+    }
+
+    private unsafe void PaintKaraokeColumns(WriteableBitmap bmp, CompactText.KaraokeMask mask, double edgePx, double softPx, int ax0, int ax1, int bx0, int bx1)
+    {
+        bool hasA = ax0 >= 0 && ax1 > ax0;
+        bool hasB = bx0 >= 0 && bx1 > bx0;
+        if (!hasA && !hasB) return;
+        int w = mask.Width, h = mask.Height;
+        Color lit = InkColor, faded = FadedColor(lit);
+        byte[] cov = mask.Coverage;
+        double invSoft = 1.0 / softPx;
+        bool edgeFade = _inkFade && _fadeWidth > 0;
+        double fw = _fadeWidth, shiftX = _shift.X, invScaleX = 1.0 / mask.ScaleX, originPx = mask.OriginLeftPx;
+        double leftEnd = _left.Offset * fw, rightStart = _right.Offset * fw;
+        double invLeft = leftEnd > 1e-4 ? 1.0 / leftEnd : 0;
+        double rightSpan = fw - rightStart;
+        double invRight = rightSpan > 1e-4 ? 1.0 / rightSpan : 0;
+
+        bmp.Lock();
+        try
+        {
+            byte* basePtr = (byte*)bmp.BackBuffer;
+            int stride = bmp.BackBufferStride;
+            void PaintRange(int rx0, int rx1)
+            {
+                for (int x = rx0; x < rx1; x++)
+                {
+                    double edgeA = 1.0;
+                    if (edgeFade)
+                    {
+                        double vx = (originPx + x) * invScaleX + shiftX;
+                        if (vx <= 0 || vx >= fw) edgeA = 0.0;
+                        else if (vx < leftEnd) edgeA = vx * invLeft;
+                        else if (vx > rightStart) edgeA = (fw - vx) * invRight;
+                    }
+                    int dstOff = x * 4;
+                    if (edgeA <= 0.0)
+                    {
+                        for (int y = 0; y < h; y++) *(uint*)(basePtr + y * stride + dstOff) = 0;
+                        continue;
+                    }
+                    double t = Math.Clamp((x - edgePx) * invSoft, 0.0, 1.0);
+                    int r = (int)(lit.R + (faded.R - lit.R) * t + 0.5);
+                    int g = (int)(lit.G + (faded.G - lit.G) * t + 0.5);
+                    int b = (int)(lit.B + (faded.B - lit.B) * t + 0.5);
+                    int aCol = (int)((lit.A + (faded.A - lit.A) * t) * edgeA + 0.5);
+                    if (aCol <= 0)
+                    {
+                        for (int y = 0; y < h; y++) *(uint*)(basePtr + y * stride + dstOff) = 0;
+                        continue;
+                    }
+                    for (int y = 0; y < h; y++)
+                    {
+                        int c = cov[y * w + x];
+                        byte* p = basePtr + y * stride + dstOff;
+                        if (c == 0) { *(uint*)p = 0; continue; }
+                        int a = (c * aCol + 127) / 255;
+                        p[0] = (byte)((b * a + 127) / 255);
+                        p[1] = (byte)((g * a + 127) / 255);
+                        p[2] = (byte)((r * a + 127) / 255);
+                        p[3] = (byte)a;
+                    }
+                }
+                bmp.AddDirtyRect(new Int32Rect(rx0, 0, rx1 - rx0, h));
+            }
+            if (hasA) PaintRange(ax0, ax1);
+            if (hasB) PaintRange(bx0, bx1);
+        }
+        finally { bmp.Unlock(); }
     }
     // Whether the part behind the edge is drawn in a brush of its own rather than the sweep's: the line must then be drawn
     // again whenever the edge reaches another character.
@@ -862,7 +1016,7 @@ internal sealed class MusicMarquee : FrameworkElement
         return text;
     }
     public void SetScrolling(bool enabled) { _scrolling = Wrap ? false : enabled; UpdateAnimation(); }
-    private void ResetText() { _formatted = null; _edges = null; _charRights = null; _wrapRows = null; _faded = false; _drawnFirst = -1; _drawnRow = -1; _sweepReady = false; _rested = false; ResetAnimation(); Painter.InvalidateVisual(); }
+    private void ResetText() { _formatted = null; _compactWidth = -1; _edges = null; _charRights = null; _wrapRows = null; _faded = false; _drawnFirst = -1; _drawnRow = -1; _sweepReady = false; _rested = false; _karaokeMask = null; _karaokePaintedX = double.NaN; _karaokeShiftX = double.NaN; ResetAnimation(); Painter.InvalidateVisual(); }
     // Scrolls the laps again from the start (the panel closed and the row shows again).
     public void Replay()
     {
@@ -870,17 +1024,18 @@ internal sealed class MusicMarquee : FrameworkElement
         _rested = false; ResetAnimation(); UpdateAnimation();
     }
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
-    { base.OnDpiChanged(oldDpi, newDpi); ResetText(); }
+    { base.OnDpiChanged(oldDpi, newDpi); _karaokeBmp = null; ResetText(); }
     private double EdgeStop => _fadeWidth > 0 ? Math.Min(.5, EdgeWidth / _fadeWidth) : 0;
     private void ResetAnimation()
     {
-        _turn?.Stop(); ReleaseGlide(); ShowGliding();
+        _turn?.Stop(); StopGlide();
         _scroll = null; _running = false; _since = double.NaN; _elapsed = 0;
         _shift.X = 0; _unshift.X = 0; _left.Offset = _tailLeft.Offset = 0; _right.Offset = _tailRight.Offset = 1 - EdgeStop;
+        if (_karaokeMask is { } mask) PaintKaraokeScrollEdges(mask);
     }
     private void UpdateAnimation()
     {
-        bool running = _scrolling && ScrollAllowed && IsLoaded && IsVisible && !_hovered && !_rested && _overflow > 0 && _formatted is not null;
+        bool running = _scrolling && ScrollAllowed && IsLoaded && IsVisible && !_hovered && !_rested && _overflow > 0 && (_formatted is not null || _compactWidth >= 0);
         // Rest, glide to the end, rest, start again (MarqueeCycle).
         if (_scroll is null && running) { _scroll = new MarqueeCycle(_overflow, Speed, EdgeWidth, EdgeStop); _elapsed = 0; }
         if (_scroll is not null && _running != running)
@@ -888,7 +1043,7 @@ internal sealed class MusicMarquee : FrameworkElement
             // Held, the text stays where the cycle stood, with no clock or timer left behind.
             double now = Eased.Now;
             if (running) _since = now;
-            else { _elapsed = Position(now); _since = double.NaN; }
+            else { _elapsed = At(now); _since = double.NaN; }
             _running = running;
             Turn();
         }
@@ -900,96 +1055,61 @@ internal sealed class MusicMarquee : FrameworkElement
 
     // How long the cycle has run at a time, in seconds from its first start (not wrapped).
     private double At(double now) => _scroll is null ? 0 : double.IsNaN(_since) ? _elapsed : _elapsed + now - _since;
-    // The same, taken from the glide's clock while it runs: that is where the text is on screen (CycleTurn.Where).
-    private double Position(double now)
-    {
-        double at = At(now);
-        if (_scroll is not { } cycle || _glide is null || _glideMove is not { } move) return at;
-        double within = cycle.Wrap(at);
-        return at - within + CycleTurn.Where(within, move, MusicVisuals.MoveClockOf(_glide), _glide.CurrentTime?.TotalSeconds ?? double.NaN);
-    }
 
-    // Shows where the cycle stands and, while it runs, waits for its next turn: a rest shows its still values with no clock
-    // running, and just before it ends the glide starts on a clock of its own (CycleTurn.Lead), which lets go at the next turn.
-    private void Turn() { TurnClock(); ShowGliding(); }
-    private void TurnClock()
+    // Shows where the cycle stands and, while it runs, waits for its next turn: a rest shows its still values with nothing
+    // running, and a glide moves on the row clock (Glide) until the turn at its end.
+    private void Turn()
     {
-        if (_scroll is not { } cycle) { _turn?.Stop(); return; }
-        // The time counted here follows the glide's clock, so the two never drift apart.
-        double now = Eased.Now, played = Position(now), at = cycle.Wrap(played);
+        if (_scroll is not { } cycle) { _turn?.Stop(); StopGlide(); return; }
+        double now = Eased.Now, played = At(now), at = cycle.Wrap(played);
         _elapsed = played; if (_running) _since = now;
         _turn ??= new PromptTimer(Dispatcher, Turn);
-        if (_running && _glide is not null && _glideMove is { } gliding && CycleTurn.Holds(MusicVisuals.MoveClockOf(_glide), at, gliding))
-        {
-            // Woken while the clock still glides: it finishes on its own, and the turn comes back for its end.
-            _turn.Interval = TimeSpan.FromSeconds(gliding.End - at + .005); _turn.Start();
-            return;
-        }
-        ReleaseGlide();
-        // Its laps done, the text rests at its start with no clock or timer left.
-        bool done = Laps && _running && cycle.Done(played);
-        if (done) at = cycle.Played(played);
-        _shift.X = cycle.Shift(at); _unshift.X = cycle.Unshift(at); _left.Offset = _tailLeft.Offset = cycle.Left(at); _right.Offset = _tailRight.Offset = cycle.Right(at);
+        // Its laps done, the text rests at its start with no timer left.
+        int laps = RowFrames.Plan.ScrollLaps;
+        bool done = Laps && _running && cycle.Done(played, laps);
+        if (done) at = cycle.Played(played, laps);
+        Place(cycle, at);
         if (done)
         {
-            _rested = true; _running = false; _since = double.NaN; _elapsed = 0; _turn.Stop();
+            _rested = true; _running = false; _since = double.NaN; _elapsed = 0; _turn.Stop(); StopGlide();
             TextOptions.SetTextHintingMode(Painter, TextHintingMode.Auto);
             Finished?.Invoke();
             return;
         }
-        if (!_running) { _turn?.Stop(); return; }
+        if (!_running) { _turn.Stop(); StopGlide(); return; }
         var stretch = cycle.StretchAt(at);
-        var turn = CycleTurn.Plan(stretch, cycle.StretchAt(stretch.End), at);
-        if (turn.Move is { } move) { Glide(cycle, -turn.Into); _glideMove = move; }
+        if (stretch.Moving) StartGlide(); else StopGlide();
         // A hair past the turn; a timer that still lands short of it only waits out what is left.
-        _turn.Interval = TimeSpan.FromSeconds(turn.Wait + .005);
+        _turn.Interval = TimeSpan.FromSeconds(Math.Max(0, stretch.End - at) + .005);
         _turn.Start();
     }
 
-    // The glide from the start to the end of the text, beginning in `delay` seconds (negative: that far into it), on WPF's render
-    // cadence: a background DispatcherTimer can be delayed by input and must not drive text motion. Each track holds its last
-    // value until the next turn takes it off; the keyframes are the cycle's own between its two rests.
-    private void Glide(MarqueeCycle cycle, double delay)
+    private void Place(MarqueeCycle cycle, double at)
     {
-        double travel = cycle.Travel, ramp = cycle.Ramp, edge = cycle.EdgeStop;
-        static KeyTime At(double seconds) => KeyTime.FromTimeSpan(TimeSpan.FromSeconds(seconds));
-        var duration = TimeSpan.FromSeconds(travel);
-        DoubleAnimationUsingKeyFrames Track(params DoubleKeyFrame[] frames)
-        { var track = new DoubleAnimationUsingKeyFrames { Duration = duration }; foreach (var frame in frames) track.KeyFrames.Add(frame); return track; }
-        var glide = new ParallelTimeline { Duration = duration, BeginTime = TimeSpan.FromSeconds(delay), FillBehavior = FillBehavior.HoldEnd };
-        glide.Children.Add(Track(new DiscreteDoubleKeyFrame(0, At(0)), new LinearDoubleKeyFrame(-cycle.Overflow, At(travel))));
-        glide.Children.Add(Track(new DiscreteDoubleKeyFrame(0, At(0)), new LinearDoubleKeyFrame(edge, At(ramp)), new DiscreteDoubleKeyFrame(edge, At(travel))));
-        glide.Children.Add(Track(new DiscreteDoubleKeyFrame(1 - edge, At(0)), new DiscreteDoubleKeyFrame(1 - edge, At(travel - ramp)), new LinearDoubleKeyFrame(1, At(travel))));
-        glide.Children.Add(Track(new DiscreteDoubleKeyFrame(0, At(0)), new LinearDoubleKeyFrame(cycle.Overflow, At(travel))));
-        _glide = (ClockGroup)glide.CreateClock(true);
-        _shift.ApplyAnimationClock(TranslateTransform.XProperty, (AnimationClock)_glide.Children[0]);
-        _left.ApplyAnimationClock(GradientStop.OffsetProperty, (AnimationClock)_glide.Children[1]);
-        _right.ApplyAnimationClock(GradientStop.OffsetProperty, (AnimationClock)_glide.Children[2]);
-        // The tail's fade shares the clocks (a clock may drive several stops).
-        _tailLeft.ApplyAnimationClock(GradientStop.OffsetProperty, (AnimationClock)_glide.Children[1]);
-        _tailRight.ApplyAnimationClock(GradientStop.OffsetProperty, (AnimationClock)_glide.Children[2]);
-        _unshift.ApplyAnimationClock(TranslateTransform.XProperty, (AnimationClock)_glide.Children[3]);
+        _shift.X = cycle.Shift(at); _unshift.X = cycle.Unshift(at);
+        _left.Offset = _tailLeft.Offset = cycle.Left(at); _right.Offset = _tailRight.Offset = cycle.Right(at);
+        if (_karaokeMask is { } mask) PaintKaraokeScrollEdges(mask);
     }
-    private void ReleaseGlide()
+
+    private void StartGlide()
     {
-        if (_glide is null) return;
-        _glide.Controller?.Remove(); _glide = null; _glideMove = null;
-        _shift.ApplyAnimationClock(TranslateTransform.XProperty, null);
-        _unshift.ApplyAnimationClock(TranslateTransform.XProperty, null);
-        _left.ApplyAnimationClock(GradientStop.OffsetProperty, null);
-        _right.ApplyAnimationClock(GradientStop.OffsetProperty, null);
-        _tailLeft.ApplyAnimationClock(GradientStop.OffsetProperty, null);
-        _tailRight.ApplyAnimationClock(GradientStop.OffsetProperty, null);
+        if (_gliding) return;
+        _gliding = true;
+        RowFrames.Start(this, Glide, static plan => plan.GlideFrames);
     }
-    // Gliding is raised once a turn has settled, and only when whether a clock glides has changed: a turn that lets one clock go
-    // and starts the next (a new room for the text) raised it twice, and the bars' timer was stopped and started again for it.
-    private bool _glidingShown;
-    private void ShowGliding()
+    private void StopGlide()
     {
-        bool gliding = _glide is not null;
-        if (gliding == _glidingShown) return;
-        _glidingShown = gliding;
-        Gliding?.Invoke(gliding);
+        if (!_gliding) return;
+        _gliding = false;
+        RowFrames.Stop(this);
+    }
+    // A frame of the glide. The turn at the glide's end places its last values and stops it; a frame that comes before that turn
+    // and is already past the end shows the rest's values, which are the same.
+    private bool Glide(double now)
+    {
+        if (!_gliding || !_running || _scroll is not { } cycle) { _gliding = false; return false; }
+        Place(cycle, cycle.Wrap(At(now)));
+        return true;
     }
     protected override void OnRender(DrawingContext dc) { if (_glyphs is null) Draw(dc, RenderSize); }
     // The size comes from the element that draws: the child renders during this element's arrange, before its own size is set.
@@ -997,18 +1117,32 @@ internal sealed class MusicMarquee : FrameworkElement
     {
         if (size.Width <= 0) return;
         _drawWidth = size.Width;
-        if (Wrap && (_formatted is null || Math.Abs(_wrapWidth - size.Width) > .5))
-            _formatted = null;
-        var text = Formatted;
         double scale = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         double Snap(double value) => Math.Round(value * scale) / scale;
+        bool compactSingle = IsCompactSingleLine;
+        FormattedText? text = null;
+        double measuredWidth;
+        if (compactSingle)
+        {
+            if (_formattedFont != Fonts.Version) { _compactWidth = -1; _edges = null; _karaokeMask = null; _formattedFont = Fonts.Version; }
+            measuredWidth = _compactWidth >= 0 ? _compactWidth : (_compactWidth = CompactText.Width(Text, _typeface, FontSize, scale));
+        }
+        else
+        {
+            if (Wrap && (_formatted is null || Math.Abs(_wrapWidth - size.Width) > .5))
+                _formatted = null;
+            text = Formatted;
+            measuredWidth = text.Width;
+        }
         // Whole device pixels for the scroll distance, the centred start and the baseline, so resting glyphs are not split across
         // pixels at 150 %. The small allowance keeps rounding noise from starting a one-pixel scroll. Wrapped lyrics do not scroll.
-        double overflow = Wrap ? 0 : MusicTitleFit.Overflow(text.Width, size.Width, scale);
+        double overflow = Wrap ? 0 : MusicTitleFit.Overflow(measuredWidth, size.Width, scale);
         double fadeWidth = overflow > 0 ? size.Width : 0;
         if (_fadeWidth != fadeWidth)
         {
             _fadeWidth = fadeWidth;
+            _karaokePaintedX = double.NaN;
+            _karaokeShiftX = double.NaN;
             if (_inkFade)
             {
                 // The text's own brush fades at the ends (see InkFade).
@@ -1023,7 +1157,7 @@ internal sealed class MusicMarquee : FrameworkElement
                 var tailClear = Color.FromArgb(0, tailColor.R, tailColor.G, tailColor.B);
                 _tailInk = fadeWidth > 0 && Tail.Length > 0 ? new LinearGradientBrush(new GradientStopCollection { new(tailClear, 0), _tailLeft, _tailRight, new(tailClear, 1) },
                     new Point(0, 0), new Point(fadeWidth, 0)) { MappingMode = BrushMappingMode.Absolute, Transform = _unshift } : null;
-                _formatted = null; text = Formatted;
+                if (!compactSingle) { _formatted = null; text = Formatted; }
             }
             else
             {
@@ -1037,17 +1171,59 @@ internal sealed class MusicMarquee : FrameworkElement
         if (_overflow != overflow) { _overflow = overflow; ResetAnimation(); }
         // Cover the whole box, as the carousel's background does, so the mask layer's edge is not the text's edge.
         if (overflow > 0) dc.DrawRectangle(Brushes.Transparent, null, new Rect(size));
-        if (_glyphs is null) dc.PushClip(new RectangleGeometry(new Rect(size)));
+        if (_glyphs is null)
+        {
+            if (_clipRect is null || _clipSize != size) { _clipSize = size; _clipRect = new RectangleGeometry(new Rect(size)); _clipRect.Freeze(); }
+            dc.PushClip(_clipRect);
+        }
         dc.PushTransform(_shift);
-        double x = Wrap || overflow > 0 || !CenterWhenFits ? 0 : Snap((size.Width - text.Width) / 2);
-        ApplyKaraoke(text, x);
-        // Wrapped lyrics are as tall as their rows (MeasureWrapHeight), so the next line sits tight underneath; a single row is
-        // shorter than the line it stands in and is centred in it, as the lines around it are, so it keeps the same gap above
-        // and below. Other marquees stay vertically centred, or on the row's midline when one is given.
-        if (Middle is { } middle && !Wrap && Tail.Length == 0) CompactText.Draw(dc, this, Text, _typeface, FontSize, _ink ?? Foreground, x, middle, scale, KaraokeRuns());
+        double x = Wrap || overflow > 0 || !CenterWhenFits ? 0 : Snap((size.Width - measuredWidth) / 2);
+        if (compactSingle)
+        {
+            double middle = Middle!.Value;
+            if (_words is { Count: > 0 } && Text.Length > 0)
+            {
+                _faded = true;
+                var edges = _edges is { } known && known.Length == Text.Length + 1 ? known : (_edges = CompactText.CharEdges(Text, _typeface, FontSize, scale));
+                var (first, from) = SweepAt(edges);
+                bool useBmp = CanUseKaraokeBitmap;
+                if (!LitByInk || useBmp) first = 0;
+                _drawnOrigin = x; _drawnFirst = first; _drawnRow = -1; _drawnScale = scale;
+                if (useBmp)
+                {
+                    var lit = InkColor;
+                    byte lum = (byte)((lit.R * 54 + lit.G * 183 + lit.B * 19) >> 8);
+                    if (_karaokeMask is not { } mask || Math.Abs(mask.ScaleX - scale) > 1e-4)
+                    {
+                        _karaokeMask = CompactText.BuildKaraokeMask(this, Text, _typeface, FontSize, x, middle, scale, lum);
+                        _karaokePaintedX = double.NaN;
+                    }
+                    if (_karaokeMask is { } ready)
+                    {
+                        if (_karaokeBmp is null || _karaokeBmp.PixelWidth != ready.Width || _karaokeBmp.PixelHeight != ready.Height)
+                            _karaokeBmp = new WriteableBitmap(ready.Width, ready.Height, 96 * ready.ScaleX, 96 * ready.ScaleY, PixelFormats.Pbgra32, null);
+                        double sweepDipX = Math.Round((_drawnOrigin + from) * _drawnScale) / _drawnScale;
+                        PaintKaraokeBand(ready, sweepDipX, full: double.IsNaN(_karaokePaintedX));
+                        dc.DrawImage(_karaokeBmp, ready.Destination);
+                    }
+                }
+                else
+                {
+                    _karaokeMask = null;
+                    PlaceSweep(from);
+                    CompactText.Draw(dc, this, Text, _typeface, FontSize, _ink ?? Foreground, x, middle, scale, KaraokeRuns());
+                }
+            }
+            else
+            {
+                _faded = false; _drawnFirst = -1; _drawnRow = -1; _karaokeMask = null; _karaokePaintedX = double.NaN;
+                CompactText.Draw(dc, this, Text, _typeface, FontSize, _ink ?? Foreground, x, middle, scale, null);
+            }
+        }
         else
         {
-            double y = Wrap ? Snap(Math.Max(0, (size.Height - text.Height) / 2)) : Snap((size.Height - text.Height) / 2 + text.Baseline) - text.Baseline;
+            ApplyKaraoke(text!, x);
+            double y = Wrap ? Snap(Math.Max(0, (size.Height - text!.Height) / 2)) : Snap((size.Height - text!.Height) / 2 + text.Baseline) - text.Baseline;
             GlyphPaint.Draw(dc, text, new Point(x, y), this);
         }
         dc.Pop();
@@ -1056,316 +1232,4 @@ internal sealed class MusicMarquee : FrameworkElement
     }
 }
 
-// A region whose content is wider than it scrolls like the lyric marquee: rest at the start, glide until the end is in
-// view, rest there, then fade back to the start and begin again. The quota rings and the system readings use it.
-internal abstract class GlideCarousel : Grid
-{
-    // The look of the panel this element is drawn in (PanelLook.Of); the main look outside a panel.
-    private PanelLook Look => PanelLook.Of(this);
-    internal const double StartHold = GlideCycle.StartHold, EndHold = GlideCycle.EndHold, Speed = GlideCycle.Speed, Fade = GlideCycle.Fade, FadeEdge = 3;
-    private FrameworkElement? _strip;
-    // The cycle (GlideCycle), null while there is no travel. The rests are waited out on a timer (_turn) and an animation clock
-    // runs only while the strip moves (_move: the glide, or the fade back to the start): a storyboard repeating forever kept
-    // WPF's animation clock ticking at 60 frames a second through the rests too, and so did its discrete keyframes with
-    // animations off. _since is when the cycle last went on (Eased.Now), NaN while it is held; _elapsed is where it stood then.
-    private GlideCycle? _cycle;
-    private PromptTimer? _turn;
-    private ClockGroup? _move;
-    private CycleStretch? _moving;
-    private bool _discrete, _enabled, _paused;
-    private double _since = double.NaN;
-    private TimeSpan _elapsed;
-    public bool Rotates { get; protected set; }
-    public double Travel { get; private set; }
-    // Position within the cycle; the window hands it to the next carousel so a rebuild continues where this one was.
-    public TimeSpan Elapsed => _cycle is not null ? TimeSpan.FromSeconds(Position(Eased.Now)) : _elapsed;
 
-    // The direction the strip moves in: left, or up for the collapsed column (ColumnCarousel).
-    private DependencyProperty _axis = TranslateTransform.XProperty;
-
-    // Starts the cycle that moves the strip (with a TranslateTransform) left by travel and back; up when vertical.
-    protected void Glide(FrameworkElement strip, double travel, TimeSpan elapsed, bool animate, bool vertical = false)
-    {
-        _strip = strip; _discrete = !animate; _elapsed = elapsed;
-        _axis = vertical ? TranslateTransform.YProperty : TranslateTransform.XProperty;
-        Loaded += (_, _) => Update();
-        Unloaded += (_, _) => Update();
-        IsVisibleChanged += (_, _) => Update();
-        Retarget(travel);
-    }
-
-    // Sets the travel; a cycle already running carries on from the same time. No travel leaves it at rest.
-    protected void Retarget(double travel)
-    {
-        if (_cycle is not null)
-        {
-            // The new cycle carries on from the same time (where the strip is on screen); a running one counts on from now. A move
-            // under way is taken up again with the new travel.
-            double now = Eased.Now;
-            _elapsed = TimeSpan.FromSeconds(Position(now));
-            if (!double.IsNaN(_since)) _since = now;
-            Release();
-        }
-        Travel = Math.Max(0, travel);
-        if (Travel <= 0)
-        {
-            _cycle = null; _turn?.Stop(); _since = double.NaN;
-            if (_strip?.RenderTransform is TranslateTransform shift) shift.SetValue(_axis, 0d);
-            if (_strip is not null) _strip.Opacity = 1;
-            return;
-        }
-        var cycle = new GlideCycle(Travel, _discrete);
-        _cycle = cycle;
-        _elapsed = TimeSpan.FromSeconds(cycle.Wrap(_elapsed.TotalSeconds));
-        bool running = !double.IsNaN(_since);
-        Update();
-        // Update turns only when it starts or holds the cycle; one that runs on takes the new travel here.
-        if (running && !double.IsNaN(_since)) Turn();
-    }
-    public void SetRunning(bool enabled, bool paused) { _enabled = enabled; _paused = paused; Update(); }
-
-    // Where the cycle stands at a time, in seconds from its start.
-    private double At(double now) => _cycle is { } cycle ? cycle.Wrap(double.IsNaN(_since) ? _elapsed.TotalSeconds : _elapsed.TotalSeconds + now - _since) : 0;
-    // The same, taken from the move's clock while it runs: that is where the strip is on screen (CycleTurn.Where).
-    private double Position(double now)
-    {
-        double at = At(now);
-        if (_cycle is not { } cycle || _move is null || _moving is not { } move) return at;
-        return cycle.Wrap(CycleTurn.Where(at, move, MusicVisuals.MoveClockOf(_move), _move.CurrentTime?.TotalSeconds ?? double.NaN));
-    }
-
-    // Runs while it is loaded, visible, enabled and not paused; held, it still shows where the cycle stands (a carousel built in
-    // place of one that was past its glide), with no clock or timer left behind.
-    private void Update()
-    {
-        if (_cycle is null) return;
-        bool run = IsLoaded && IsVisible && _enabled && !_paused;
-        if (run == !double.IsNaN(_since)) { if (!run) Turn(); return; }
-        double now = Eased.Now;
-        if (run) _since = now;
-        else { _elapsed = TimeSpan.FromSeconds(Position(now)); _since = double.NaN; }
-        Turn();
-    }
-
-    // Shows where the cycle stands and, while it runs, waits for its next turn: a rest shows its still values with no clock
-    // running, and just before it ends the next move (the glide, or the fade back to the start) starts on a clock of its own
-    // (CycleTurn.Lead), which lets go at the next turn. Without animations every stretch is a rest, and the strip only jumps.
-    private void Turn()
-    {
-        if (_cycle is not { } cycle || _strip?.RenderTransform is not TranslateTransform shift) { _turn?.Stop(); return; }
-        // The time counted here follows the move's clock, so the two never drift apart.
-        double now = Eased.Now, at = Position(now);
-        bool running = !double.IsNaN(_since);
-        _elapsed = TimeSpan.FromSeconds(at); if (running) _since = now;
-        _turn ??= new PromptTimer(Dispatcher, Turn);
-        if (running && _move is not null && _moving is { } moving && CycleTurn.Holds(MusicVisuals.MoveClockOf(_move), at, moving))
-        {
-            // Woken while the clock still moves the strip: it finishes on its own, and the turn comes back for its end.
-            _turn.Interval = TimeSpan.FromSeconds(moving.End - at + .005); _turn.Start();
-            return;
-        }
-        Release();
-        shift.SetValue(_axis, cycle.Shift(at)); _strip.Opacity = cycle.Opacity(at);
-        if (!running) { _turn.Stop(); return; }
-        var stretch = cycle.StretchAt(at);
-        var turn = CycleTurn.Plan(stretch, cycle.StretchAt(stretch.End), at);
-        if (turn.Move is { } move) Move(cycle, shift, move, -turn.Into);
-        // A hair past the turn; a timer that still lands short of it only waits out what is left.
-        _turn.Interval = TimeSpan.FromSeconds(turn.Wait + .005);
-        _turn.Start();
-    }
-
-    // One move of the cycle, beginning in `delay` seconds (negative: that far into it), with the keyframes the cycle had there.
-    // The glide eases from the start to the end; the reset fades out, jumps back to the start and fades in, so it never reads as
-    // a backwards scroll. Each holds its last value until the next turn takes it off.
-    private void Move(GlideCycle cycle, TranslateTransform shift, CycleStretch move, double delay)
-    {
-        static KeyTime At(double seconds) => KeyTime.FromTimeSpan(TimeSpan.FromSeconds(seconds));
-        var length = TimeSpan.FromSeconds(move.End - move.Start);
-        var group = new ParallelTimeline { BeginTime = TimeSpan.FromSeconds(delay), Duration = length, FillBehavior = FillBehavior.HoldEnd };
-        bool glide = move.Start < cycle.GlideEnd;
-        if (glide)
-        {
-            var slide = new DoubleAnimationUsingKeyFrames { Duration = length };
-            slide.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, At(0)));
-            slide.KeyFrames.Add(new SplineDoubleKeyFrame(-Travel, At(move.End - move.Start),
-                new KeySpline(GlideCycle.CurveX1, GlideCycle.CurveY1, GlideCycle.CurveX2, GlideCycle.CurveY2)));
-            group.Children.Add(slide);
-        }
-        else
-        {
-            var back = new DoubleAnimationUsingKeyFrames { Duration = length };
-            back.KeyFrames.Add(new DiscreteDoubleKeyFrame(-Travel, At(0)));
-            back.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, At(Fade)));
-            var fade = new DoubleAnimationUsingKeyFrames { Duration = length };
-            fade.KeyFrames.Add(new DiscreteDoubleKeyFrame(1, At(0)));
-            fade.KeyFrames.Add(new LinearDoubleKeyFrame(0, At(Fade)));
-            fade.KeyFrames.Add(new LinearDoubleKeyFrame(1, At(2 * Fade)));
-            group.Children.Add(back); group.Children.Add(fade);
-        }
-        _move = (ClockGroup)group.CreateClock(true); _moving = move;
-        shift.ApplyAnimationClock(_axis, (AnimationClock)_move.Children[0]);
-        if (!glide) _strip!.ApplyAnimationClock(OpacityProperty, (AnimationClock)_move.Children[1]);
-    }
-
-    // Takes the move's clock off the strip; the strip keeps the still values set after it.
-    private void Release()
-    {
-        if (_move is null) return;
-        _move.Controller?.Remove(); _move = null; _moving = null;
-        if (_strip?.RenderTransform is TranslateTransform shift) shift.ApplyAnimationClock(_axis, null);
-        _strip?.ApplyAnimationClock(OpacityProperty, null);
-    }
-}
-
-// Rings that do not all fit scroll through a window of whole rings, a ring step at a time.
-internal sealed class QuotaCarousel : GlideCarousel
-{
-    // The look of the panel this element is drawn in (PanelLook.Of); the main look outside a panel.
-    private PanelLook Look => PanelLook.Of(this);
-    private readonly Canvas _strip;
-    // Screen readers can read every quota, rotating or not.
-    protected override AutomationPeer OnCreateAutomationPeer() => new DrawnPeer(this, AutomationControlType.Text, () => AutomationProperties.GetName(this).Replace("\n", Loc.T("；", "; ")));
-    // One ring with its application's letter inside, at the size the system readings' dials carry theirs for this height, in the secondary text color.
-    // With more shares (QuotaRing.Shares) the rings stand one inside the other about one centre, and the letter goes inside the
-    // innermost. Two keep the one ring's stroke, 2 DIP apart, leaving 8 DIP in a 20 DIP ring for the letter; three would leave
-    // nothing that way, so three take a 1.5 DIP stroke 1 DIP apart, which leaves 7.
-    internal static Grid Ring((IReadOnlyList<double?> Shares, string Color, string Tip, string Letter, bool Stale) item, double size, double thickness, double scale, PanelLook? look = null)
-    {
-        var Look = look ?? PanelTheme.Main;
-        int count = Math.Max(1, item.Shares.Count);
-        double gap = Math.Max(.5, BrimDeck.Core.CompactMusicLayout.Half((count >= 3 ? 1 : 2) * scale));
-        if (count >= 3) thickness = Math.Max(.5, BrimDeck.Core.CompactMusicLayout.Half(1.5 * scale));
-        var ring = count == 1 ? UI.Ring(item.Shares.Count == 0 ? 0 : item.Shares[0] ?? 0, item.Color, size, thickness, look: Look) : UI.NestedRings(item.Shares, item.Color, size, thickness, gap, Look);
-        double hole = size - 2 * (count * thickness + (count - 1) * gap);
-        // Empty without the setting (DeckSettings.QuotaRingLetters): the ring is then as it was without letters.
-        if (item.Letter.Length > 0
-            && RingLetter.Create(item.Letter, Math.Max(1, BrimDeck.Core.CompactMusicLayout.Half(7 * scale)), size, Math.Max(1, hole),
-                Application.Current?.MainWindow is { } window ? VisualTreeHelper.GetDpi(window).PixelsPerDip : 1, UI.PanelFont, UI.Brush(Look.Secondary)) is { } letter)
-            ring.Children.Add(letter);
-        // A reading of the previous run (UsageLastSeen) is dimmed until the new one replaces it.
-        if (item.Stale) ring.Opacity = BrimDeck.Core.UsageLastSeen.Dimmed;
-        return ring;
-    }
-
-    // rowScale: the row's scale, which sizes the letter inside each ring (as the system readings' dials size theirs).
-    // count: the whole rings the window holds (CompactSpacing.Window); gap: the row's gap, which the rings keep between them too.
-    // flowing: the window as wide as the room gives it, not whole rings (the surface is being dragged; CompactSpacing.ShareFlowing),
-    // with the ring it cuts faded over cut DIPs; nothing glides then.
-    public QuotaCarousel(IReadOnlyList<(IReadOnlyList<double?> Shares, string Color, string Tip, string Letter, bool Stale)> items, double size, double thickness, double rowScale, double gap, int count, double edge,
-        TimeSpan elapsed = default, bool animate = true, double? flowing = null, double cut = 0, double? rowHeight = null)
-    {
-        // Ring positions, the window and the travel all use whole device pixels. Layout rounding would otherwise widen each gap
-        // at 150 % and carry the last ring into the edge fade.
-        double scale = VisualTreeHelper.GetDpi(Application.Current?.MainWindow ?? (Visual)this).DpiScaleX;
-        double Snap(double value) => Math.Round(value * scale, MidpointRounding.AwayFromZero) / scale;
-        double step = Snap(size + gap);
-        int shown = Math.Clamp(count, 0, items.Count);
-        double window = flowing is { } flow ? Math.Min(Math.Max(0, flow), items.Count * step - Snap(gap)) : shown == 0 ? 0 : (shown - 1) * step + size;
-        Rotates = flowing is null && shown >= 1 && shown < items.Count;
-        bool cutting = flowing is not null && cut > 0;
-        // The fades lie outside the window, over the gaps beside it, so every ring in the window is whole at rest.
-        edge = Rotates || cutting ? Math.Min(Snap(edge), Snap(gap)) : 0;
-        Width = edge + window + edge; Height = Math.Max(size, rowHeight ?? size); ClipToBounds = true;
-        _strip = new Canvas { Width = items.Count * step, Height = Height, RenderTransform = new TranslateTransform() };
-        for (int i = 0; i < items.Count; i++)
-        {
-            var ring = Ring(items[i], size, thickness, rowScale, Look);
-            // Centred on the row's midline (CompactLine), as the dials and the devices' rings are, off the layout's rounding: a ring
-            // with an odd number of pixels across then keeps half a pixel above and below it rather than a whole one on one side.
-            ring.UseLayoutRounding = false;
-            Canvas.SetTop(ring, CompactLine.Middle(Height, scale) - size / 2);
-            Canvas.SetLeft(ring, edge + i * step); _strip.Children.Add(ring);
-        }
-        // A Canvas measures the strip at its full width. Inside the Grid the strip would be
-        // layout-clipped to the visible width, and that clip moves with the translation,
-        // so rings scrolled in from the right would render blank.
-        var host = new Canvas(); host.Children.Add(_strip); Children.Add(host);
-        AutomationProperties.SetName(this, Loc.T("配额环 ", "Quota rings ") + string.Join("\n", items.Select(i => i.Tip)));
-        if (!Rotates && !cutting) return;
-        Margin = new Thickness(-edge, 0, -edge, 0);
-        OpacityMask = Rotates ? EdgeFades(Width, edge) : CutFades(Width, edge, window, Math.Min(Snap(cut), Snap(gap)));
-        // The masked content is composited from a layer the size of what is drawn. A transparent
-        // background extends that layer to the box, so its resampled edge column falls on empty
-        // space instead of repeating a ring's outermost pixels.
-        Background = Brushes.Transparent;
-        if (!Rotates) return;
-        // The glide moves by whole ring steps, so at the end the last rings stand whole in the window, as the first did.
-        Glide(_strip, (items.Count - shown) * step, elapsed, animate);
-    }
-
-    // The window cuts an item (the surface is being dragged): the box's left fade lies over the gap before the window and the
-    // right one inside it, over the last cut DIPs, where the item it cuts fades out; nothing shows past the window.
-    internal static LinearGradientBrush CutFades(double width, double edge, double window, double cut) => new(new GradientStopCollection { new(Colors.Transparent, 0),
-        new(Colors.White, edge / width), new(Colors.White, Math.Max(edge, edge + window - cut) / width), new(Colors.Transparent, (edge + window) / width), new(Colors.Transparent, 1) }, new Point(0, 0), new Point(width, 0))
-    { MappingMode = BrushMappingMode.Absolute };
-
-    // Transparent at both ends of the box, opaque over the window between the fades.
-    internal static LinearGradientBrush EdgeFades(double width, double edge) => new(new GradientStopCollection { new(Colors.Transparent, 0),
-        new(Colors.White, edge / width), new(Colors.White, (width - edge) / width), new(Colors.Transparent, 1) }, new Point(0, 0), new Point(width, 0))
-    { MappingMode = BrushMappingMode.Absolute };
-}
-
-// System readings that do not all fit scroll through a window of whole readings (CompactSpacing.Window): it rests with the
-// first readings whole in it, glides until the last ones stand whole from its left edge, and rests there. The readings keep the
-// width of their widest figures (MonitorStrip), so the window and the travel do not move with the figures. The fades lie
-// outside the window, over the gaps beside it, so nothing at rest is cut or faded.
-internal sealed class ReadingsCarousel : GlideCarousel
-{
-    // The look of the panel this element is drawn in (PanelLook.Of); the main look outside a panel.
-    private PanelLook Look => PanelLook.Of(this);
-    // cut: while the surface is dragged the window is not whole readings and nothing glides (travel 0); the reading it cuts fades over
-    // this many DIPs inside it (CompactSpacing.CutFade). A window narrower than the readings that cuts none still clips them.
-    public ReadingsCarousel(MonitorStrip strip, double window, double travel, double edge, TimeSpan elapsed, bool animate, double cut = 0)
-        : this(strip, strip.PreferredWidth, window, travel, edge, elapsed, animate, cut) { }
-    // The devices' batteries on a column line too wide for it scroll the same way.
-    public ReadingsCarousel(DeviceStrip strip, double window, double travel, double edge, TimeSpan elapsed, bool animate)
-        : this(strip, strip.PreferredWidth, window, travel, edge, elapsed, animate, 0) { }
-    private ReadingsCarousel(FrameworkElement strip, double width, double window, double travel, double edge, TimeSpan elapsed, bool animate, double cut)
-    {
-        window = Math.Max(0, window); travel = Math.Max(0, travel); cut = Math.Max(0, cut);
-        Rotates = travel > 0;
-        edge = Rotates || cut > 0 ? Math.Max(0, edge) : 0;
-        Width = edge + window + edge; Height = strip.Height; ClipToBounds = true;
-        strip.Width = width; strip.HorizontalAlignment = HorizontalAlignment.Left; strip.VerticalAlignment = VerticalAlignment.Top; strip.Margin = new Thickness(0);
-        strip.RenderTransform = new TranslateTransform();
-        Canvas.SetLeft(strip, edge);
-        // A Canvas measures the strip at its full width, as for the rings.
-        var host = new Canvas(); host.Children.Add(strip); Children.Add(host);
-        if (Rotates || cut > 0)
-        {
-            Margin = new Thickness(-edge, 0, -edge, 0);
-            OpacityMask = Rotates ? QuotaCarousel.EdgeFades(Width, edge) : QuotaCarousel.CutFades(Width, edge, window, cut);
-            Background = Brushes.Transparent;
-        }
-        Glide(strip, travel, elapsed, animate);
-    }
-}
-
-// The collapsed column on a side edge (MainWindow.CompactColumn.cs) when it is longer than the notch: it rests with its start in
-// view, glides up until its end is, rests there and fades back, as the readings do sideways. The fades lie over the window's top
-// and bottom edges, outside it (over the notch's ends), so nothing at rest is faded.
-internal sealed class ColumnCarousel : GlideCarousel
-{
-    // The look of the panel this element is drawn in (PanelLook.Of); the main look outside a panel.
-    private PanelLook Look => PanelLook.Of(this);
-    public ColumnCarousel(FrameworkElement column, double width, double window, double travel, double edge, TimeSpan elapsed, bool animate)
-    {
-        window = Math.Max(0, window); travel = Math.Max(0, travel);
-        Rotates = travel > 0;
-        edge = Rotates ? Math.Max(0, edge) : 0;
-        Width = width; Height = edge + window + edge; ClipToBounds = true;
-        column.VerticalAlignment = VerticalAlignment.Top; column.RenderTransform = new TranslateTransform();
-        Canvas.SetTop(column, edge);
-        // A Canvas measures the column at its full length, as for the rings.
-        var host = new Canvas(); host.Children.Add(column); Children.Add(host);
-        if (Rotates && edge > 0)
-        {
-            Margin = new Thickness(0, -edge, 0, -edge);
-            OpacityMask = new LinearGradientBrush(new GradientStopCollection { new(Colors.Transparent, 0), new(Colors.White, edge / Height),
-                new(Colors.White, (Height - edge) / Height), new(Colors.Transparent, 1) }, new Point(0, 0), new Point(0, Height)) { MappingMode = BrushMappingMode.Absolute };
-            Background = Brushes.Transparent;
-        }
-        Glide(column, travel, elapsed, animate, vertical: true);
-    }
-}

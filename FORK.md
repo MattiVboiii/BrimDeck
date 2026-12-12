@@ -29,6 +29,6 @@ Settings UI still links to upstream GitHub for feedback/community.
 
 | Item                                  | Difference                                                                  |
 | ------------------------------------- | --------------------------------------------------------------------------- |
-| `.github/workflows/ci.yml`            | Check suites via `scripts/Run-Checks.ps1` in parallel                       |
+| `.github/workflows/ci.yml`            | Check suites via `scripts/Run-Checks.ps1` in parallel (incl. upstream Island/text checks) |
 | `.github/workflows/upstream-sync.yml` | Syncs `main` from upstream; opens/refreshes PR `main` → `matti` when behind |
 | `.gitignore`                          | Ignores `.cursor/`                                                          |
