@@ -281,24 +281,6 @@ BrimDeck 交流群：1132738200
   - 某个版本进入测试阶段后，会有对应的 `release/<版本>` 分支（例如 `release/1.3.0`）。针对这个版本的问题修复以该分支为目标；该分支只接受问题修复，不接受新功能。
 - 后续规划见 [BrimDeck 路线图](https://github.com/MoFeng2223/BrimDeck/discussions/57)。功能建议可以在帖子下讨论，想认领其中某项功能时，也可以直接在帖子下留言。其他话题可以在 [Discussions](https://github.com/MoFeng2223/BrimDeck/discussions) 中讨论。
 
-### 本地开发时快速更新
-
-先安装一次正式版，之后在仓库根目录运行 `update-local.cmd`（或 `scripts\Update-Local.ps1`）即可：Release 编译后把程序集换进已安装目录并重启。增量构建会显示各项目耗时；脚本结束时会关闭 MSBuild 相关后台进程。
-
-| 参数 | 作用 |
-| ---- | ---- |
-| *(无)* | 编译、安装并重启 |
-| `-NoStart` | 只安装，不重启 |
-| `-Full` | 完整自包含发布到安装目录 |
-| `-ForceHelpers` | 即使未改动也重新编译 `brim` / `BrimDeck.Notify` |
-
-可选环境变量（默认对应常规 Setup 安装路径）：
-
-| 变量 | 默认值 |
-| ---- | ------ |
-| `BRIMDECK_INSTALL_DIR` | `%LOCALAPPDATA%\Programs\BrimDeck` |
-| `BRIMDECK_DATA_DIR` | `%LOCALAPPDATA%\BrimDeck`（启动失败时用于查找 `crash.log`） |
-
 ## 许可证
 
 BrimDeck 采用 [Apache License 2.0](LICENSE)。第三方组件的许可证见 [ThirdPartyNotices.txt](src/BrimDeck/ThirdPartyNotices.txt)。

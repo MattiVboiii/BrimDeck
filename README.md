@@ -277,24 +277,6 @@ You are welcome to report problems, suggest features or ask for more tools, play
   - When a version enters testing, it gets a `release/<version>` branch (for example `release/1.3.0`). Open fixes for that version against that branch. It accepts fixes only, not new features.
 - Upcoming work is listed in the [BrimDeck roadmap](https://github.com/MoFeng2223/BrimDeck/discussions/57). Suggest features under that post, and reply there when you want to take on one of its items. Other topics are welcome in [Discussions](https://github.com/MoFeng2223/BrimDeck/discussions).
 
-### Local update while developing
-
-Install a release build once, then from the repo root run `update-local.cmd` (or `scripts\Update-Local.ps1`) after you change code. It builds Release, swaps the app assemblies into the installed copy, and restarts BrimDeck. Incremental runs print per-project timings; MSBuild servers are shut down when the script finishes.
-
-| Switch | Effect |
-| ------ | ------ |
-| *(none)* | Build, install, restart |
-| `-NoStart` | Install only (do not restart) |
-| `-Full` | Full self-contained publish into the install folder |
-| `-ForceHelpers` | Rebuild `brim` / `BrimDeck.Notify` even when unchanged |
-
-Optional environment variables (defaults match a normal Setup install):
-
-| Variable | Default |
-| -------- | ------- |
-| `BRIMDECK_INSTALL_DIR` | `%LOCALAPPDATA%\Programs\BrimDeck` |
-| `BRIMDECK_DATA_DIR` | `%LOCALAPPDATA%\BrimDeck` (used to find `crash.log` on failed start) |
-
 ## License
 
 BrimDeck is licensed under the [Apache License 2.0](LICENSE). Third-party licenses are listed in [ThirdPartyNotices.txt](src/BrimDeck/ThirdPartyNotices.txt).
