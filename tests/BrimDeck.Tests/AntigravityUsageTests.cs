@@ -22,12 +22,17 @@ internal static class AntigravityUsageTests
         new AntigravityUsage().Read(snapshot, fake, [desktopFolder, cliFolder], now.AddDays(-29), now);
         var orchestratedDb = Path.Combine(desktopFolder, "orchestrated.db"); File.WriteAllText(orchestratedDb, "");
         fake.Steps[orchestratedDb] = [Step(now.AddMinutes(-9), "o1", 100, 10, 0, 1667), Step(now.AddMinutes(-8), "w1", 50, 5, 0, 1669),
-            Step(now.AddMinutes(-7), "k1", 70, 7, 0, 1667), Step(now.AddMinutes(-6), "x1", 30, 3, 0, 1999), Step(now.AddMinutes(-5), "p1", 20, 2, 0, 1402)];
+            Step(now.AddMinutes(-7), "k1", 70, 7, 0, 1667), Step(now.AddMinutes(-6), "x1", 30, 3, 0, 1999), Step(now.AddMinutes(-5), "p1", 20, 2, 0, 1402),
+            Step(now.AddMinutes(-4), "carbon", 100, 10, 0), Step(now.AddMinutes(-3), "helium", 100, 10, 0)];
         fake.Models[orchestratedDb] = [Generation("o1", "gemini-pro-orchestrator", "Orchestrator (Carbon)", 1667),
-            Generation("w1", "gemini-flash-worker-agy", "Gemini 4 Hydrogen (Orchestrator)", 1669), Generation("p1", "claude-opus-5-5-high", "", 1402)];
+            Generation("w1", "gemini-flash-worker-agy", "Gemini 4 Hydrogen (Orchestrator)", 1669), Generation("p1", "claude-opus-5-5-high", "", 1402),
+            Generation("carbon", "gemini-4-carbon", "Gemini Carbon (High)"), Generation("helium", "gemini-4-helium", "Gemini Helium (Medium)")];
         var orchestrated = new ProviderSnapshot(ProviderId.Antigravity);
         new AntigravityUsage().Read(orchestrated, fake, [desktopFolder], now.AddDays(-29), now);
         TokenEntry Orch(string id) => orchestrated.Entries.Single(e => e.Key == "ag:" + id);
+        check("Antigravity keeps the menu name for display and the versioned response ID for pricing",
+            Orch("carbon") is { Model: "Gemini Carbon (High)", PriceModel: "gemini-4-carbon" }
+            && Orch("helium") is { Model: "Gemini Helium (Medium)", PriceModel: "gemini-4-helium" });
         var missing = new ProviderSnapshot(ProviderId.Antigravity);
         new AntigravityUsage().Read(missing, fake, [Path.Combine(root, "none")], now.AddDays(-29), now);
         check("Antigravity parses desktop/CLI protobuf steps, deduplicates, maps orchestrated display/price/checkpoint models, and marks missing folders unavailable",
@@ -57,6 +62,7 @@ internal static class AntigravityUsageTests
         CliFallback(root, check);
         RetainedReading(root, check);
         ProbeAndClassify(check);
+        WslLanguageServerDiscovery(root, check);
         PrefixPricing(root, now, check);
     }
 
@@ -111,6 +117,9 @@ internal static class AntigravityUsageTests
         now = now.AddMinutes(10);
         using var reserved = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
         reserved.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        // Every connection is closed at once: Windows takes two seconds to refuse one to a port nobody listens on.
+        reserved.Listen();
+        _ = Task.Run(async () => { try { while (true) (await reserved.AcceptAsync()).Dispose(); } catch (Exception e) when (e is System.Net.Sockets.SocketException or ObjectDisposedException) { } });
         fake.Endpoints = [new LocalEndpoint(((IPEndPoint)reserved.LocalEndPoint!).Port, "http", "t")];
         var localDown = Read();
         fake.Endpoints = [];
@@ -176,6 +185,102 @@ internal static class AntigravityUsageTests
             && AntigravityUsage.ClassifyCliOutput(1, "", "unexpected internal error").Status == AntigravityCliStatus.Failed);
     }
 
+    private static void WslLanguageServerDiscovery(string root, Action<string, bool> check)
+    {
+        const string connectCmd = """C:\Windows\System32\wsl.exe -d Ubuntu-26.04 --exec sh -c 'exec "$HOME/.antigravity-server/bin/2.40.0/language_server" --standalone --override_ide_name antigravity --subclient_type hub'""";
+        const string quotedCmd = """wsl.exe --distribution="Ubuntu 24.04" --exec /home/u/.antigravity-server/bin/2.40.0/language_server --app_data_dir antigravity""";
+        const string defaultCmd = """wsl.exe --exec /home/u/.antigravity-server/bin/2.40.0/language_server --override_ide_name antigravity""";
+        const string unrelatedCmd = """wsl.exe -d Ubuntu-26.04 -- ls -d fake-distro""";
+        const string traversalCmd = """wsl.exe -d ..\evil --exec /home/u/.antigravity-server/bin/2.40.0/language_server --override_ide_name antigravity""";
+        bool cmdlineParseOk = AntigravityUsage.ParseWslAntigravityDistro(connectCmd, "Debian") == "Ubuntu-26.04"
+            && AntigravityUsage.ParseWslAntigravityDistro(quotedCmd, "Debian") == "Ubuntu 24.04"
+            && AntigravityUsage.ParseWslAntigravityDistro(defaultCmd, "Ubuntu-26.04") == "Ubuntu-26.04"
+            && AntigravityUsage.ParseWslAntigravityDistro(unrelatedCmd, "Debian") is null
+            && AntigravityUsage.ParseWslDistroArg(unrelatedCmd, "Debian") == "Ubuntu-26.04"
+            && AntigravityUsage.ParseWslDistroArg("wsl.exe --list --verbose", "Debian") is null
+            && AntigravityUsage.ParseWslDistroArg("wsl.exe -l -q", "Debian") is null
+            && AntigravityUsage.ParseWslDistroArg("wsl.exe --status", "Debian") is null
+            && AntigravityUsage.ParseWslDistroArg("wsl.exe --terminate Ubuntu-26.04", "Debian") is null
+            && AntigravityUsage.ParseWslAntigravityDistro(traversalCmd, "Debian") is null;
+
+        var runningOnlyUbuntu = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Ubuntu-26.04" };
+        var mgmtTargets = AntigravityUsage.ResolveWslTargets(
+            [(100, "wsl.exe --list --verbose"), (101, "wsl.exe -d Debian --exec /home/u/.antigravity-server/bin/2.40.0/language_server --override_ide_name antigravity")],
+            "Debian", runningOnlyUbuntu, guessFromAnyWsl: true);
+        var activeDirectTargets = AntigravityUsage.ResolveWslTargets(
+            [(100, "wsl.exe --list --verbose"), (102, connectCmd)],
+            "Debian", runningOnlyUbuntu, guessFromAnyWsl: true);
+        var activeInferredTargets = AntigravityUsage.ResolveWslTargets(
+            [(103, unrelatedCmd), (104, "wsl.exe --list --verbose")],
+            "Debian", runningOnlyUbuntu, guessFromAnyWsl: true);
+        bool targetFilterOk = mgmtTargets.Count == 0
+            && activeDirectTargets.Count == 1 && activeDirectTargets.TryGetValue("Ubuntu-26.04", out var dt) && dt == (102, true)
+            && activeInferredTargets.Count == 1 && activeInferredTargets.TryGetValue("Ubuntu-26.04", out var it) && it == (103, false)
+            && AntigravityUsage.ResolveWslTargets([(102, connectCmd)], "Ubuntu-26.04", new HashSet<string>(StringComparer.OrdinalIgnoreCase), guessFromAnyWsl: true).Count == 0
+            // Without forwarding, a terminal's wsl.exe is not looked behind.
+            && AntigravityUsage.ResolveWslTargets([(103, unrelatedCmd)], "Debian", runningOnlyUbuntu, guessFromAnyWsl: false).Count == 0;
+
+        // Real filesystem simulation of a WSL distro root with live server, stale hub file, and reused PID.
+        string wslRoot = Path.Combine(root, "wsl-antigravity");
+        string daemonDir = Path.Combine(wslRoot, "home", "alice", ".gemini", "antigravity", "daemon");
+        Directory.CreateDirectory(daemonDir);
+        Directory.CreateDirectory(Path.Combine(wslRoot, "proc", "4100"));
+        Directory.CreateDirectory(Path.Combine(wslRoot, "proc", "4200"));
+        Directory.CreateDirectory(Path.Combine(wslRoot, "proc", "4300"));
+        File.WriteAllBytes(Path.Combine(wslRoot, "proc", "4100", "cmdline"),
+            System.Text.Encoding.UTF8.GetBytes("/home/alice/.antigravity-server/bin/2.40.0/language_server\0--override_ide_name\0antigravity\0"));
+        File.WriteAllBytes(Path.Combine(wslRoot, "proc", "4200", "cmdline"),
+            System.Text.Encoding.UTF8.GetBytes("/usr/bin/python3\0-m\0http.server\0"));
+        File.WriteAllBytes(Path.Combine(wslRoot, "proc", "4300", "cmdline"),
+            System.Text.Encoding.UTF8.GetBytes("/home/alice/.local/bin/agy\0--hub\0--csrf_token=x\0"));
+        File.WriteAllText(Path.Combine(daemonDir, "hub_46281.json"), """{"pid":4100,"httpsPort":46280,"httpPort":46281,"lsVersion":"2.40.0","csrfToken":"tok-wsl-1"}""");
+        File.WriteAllText(Path.Combine(daemonDir, "hub_46299.json"), """{"pid":9999,"httpsPort":46298,"httpPort":46299,"lsVersion":"2.40.0","csrfToken":"tok-stale"}""");
+        File.WriteAllText(Path.Combine(daemonDir, "hub_46300.json"), """{"pid":4200,"httpsPort":46301,"httpPort":46300,"lsVersion":"2.40.0","csrfToken":"tok-reused"}""");
+        File.WriteAllText(Path.Combine(daemonDir, "hub_46400.json"), """{"pid":4300,"httpsPort":46401,"httpPort":46400,"lsVersion":"2.40.0","csrfToken":"tok-agy-hub"}""");
+
+        var servers = AntigravityUsage.ReadWslLanguageServers(wslRoot);
+        bool fsOk = servers.Count == 2
+            && servers.Any(s => s is { ProcessId: 4100, HttpsPort: 46280, HttpPort: 46281, Token: "tok-wsl-1" })
+            && servers.Any(s => s is { ProcessId: 4300, HttpsPort: 46401, HttpPort: 46400, Token: "tok-agy-hub" })
+            && !AntigravityUsage.IsWslLanguageServerCmdline(System.Text.Encoding.UTF8.GetBytes("/home/alice/.local/bin/agy\0-p\0/usage\0"));
+
+        check("Antigravity WSL discovery parses wsl.exe distros, blocks path traversal, validates /proc cmdline, filters running distros, and skips stale/reused PIDs",
+            cmdlineParseOk && targetFilterOk && fsOk);
+
+        check("Antigravity WSL: mirrored networking is read from .wslconfig ([wsl2] over [experimental], comments and quotes ignored)",
+            !AntigravityUsage.MirroredNetworking(null)
+            && !AntigravityUsage.MirroredNetworking("[wsl2]\r\n")
+            && AntigravityUsage.MirroredNetworking("[wsl2]\r\nmemory=8GB\r\nnetworkingMode=mirrored\r\n")
+            && AntigravityUsage.MirroredNetworking("﻿[WSL2]\nNetworkingMode = \"Mirrored\" # comment\n")
+            && !AntigravityUsage.MirroredNetworking("[wsl2]\n# networkingMode=mirrored\n")
+            && !AntigravityUsage.MirroredNetworking("[wsl2]\nnetworkingMode=NAT\n")
+            && !AntigravityUsage.MirroredNetworking("[boot]\nnetworkingMode=mirrored\n")
+            && AntigravityUsage.MirroredNetworking("[experimental]\nnetworkingMode=mirrored\n")
+            && !AntigravityUsage.MirroredNetworking("[wsl2]\nnetworkingMode=nat\n[experimental]\nnetworkingMode=mirrored\n"));
+
+        // NAT: only a WSL forwarder, never System (HTTP.sys, SMB) and never a port nobody forwards. Mirrored: no ordinary program.
+        (int, string) relay = (7100, "wslrelay.exe"), system = (4, ""), other = (7200, "node.exe");
+        check("Antigravity WSL: a port is used only when it leads to WSL (NAT needs wslrelay; mirrored refuses other programs)",
+            AntigravityUsage.ReachesWsl([relay], mirrored: false)
+            && !AntigravityUsage.ReachesWsl([], mirrored: false)
+            && !AntigravityUsage.ReachesWsl([system], mirrored: false)
+            && !AntigravityUsage.ReachesWsl([relay, other], mirrored: false)
+            && AntigravityUsage.ReachesWsl([], mirrored: true)
+            && AntigravityUsage.ReachesWsl([system], mirrored: true)
+            && AntigravityUsage.ReachesWsl([relay], mirrored: true)
+            && !AntigravityUsage.ReachesWsl([other], mirrored: true)
+            && !AntigravityUsage.ReachesWsl([system, other], mirrored: true));
+
+        // A scan runs when due; while nothing is found, every 10 s for 2 minutes after the last change of wsl.exe processes; never otherwise.
+        const long changed = 1_000_000;
+        check("Antigravity WSL: the scan runs on a change, retries briefly while nothing is found, then stops",
+            AntigravityUsage.WslScanDue(due: true, found: true, changed + 600_000, changed, changed + 590_000)
+            && AntigravityUsage.WslScanDue(due: false, found: false, changed + 20_000, changed, changed + 10_000)
+            && !AntigravityUsage.WslScanDue(due: false, found: false, changed + 15_000, changed, changed + 10_000)
+            && !AntigravityUsage.WslScanDue(due: false, found: false, changed + 130_000, changed, changed + 110_000)
+            && !AntigravityUsage.WslScanDue(due: false, found: true, changed + 20_000, changed, changed + 10_000));
+    }
+
     private static void PrefixPricing(string root, DateTimeOffset now, Action<string, bool> check)
     {
         var folder = Path.Combine(root, "antigravity-prefix-prices"); Directory.CreateDirectory(folder);
@@ -185,7 +290,8 @@ internal static class AntigravityUsageTests
             ("anthropic/claude-opus-5.5", 5), ("anthropic/claude-opus-5", 21), ("google/gemini-3.8-flash", 2),
             ("google/gemini-3.5-flash", 7), ("google/gemini-3.5-flash-lite", 8), ("google/gemini-3.1-pro-preview", 9), ("google/gemini-3.1-pro-preview-customtools", 10),
             ("openai/gpt-oss-120b", 11), ("openai/gpt-5", 15), ("openai/gpt-5.1-codex-max", 17),
-            ("google/gemini-3-carbon", 23), ("google/gemini-4-carbon", 24), ("google/gemini-4-carbon:batch", 25), ("google/gemini-4.5-carbon-preview", 26), ("google/gemini-4-hydrogen", 27)
+            ("google/gemini-3-carbon", 23), ("google/gemini-4-carbon", 24), ("google/gemini-4-carbon:batch", 25), ("google/gemini-4.5-carbon-preview", 26), ("google/gemini-4-hydrogen", 27),
+            ("google/gemini-helium", 28)
         };
         File.WriteAllText(Path.Combine(folder, "model-prices.json"), System.Text.Json.JsonSerializer.Serialize(new
         {
@@ -197,6 +303,19 @@ internal static class AntigravityUsageTests
         decimal Cost(int n) { var p = Price(n); return 1000 * p.Input + 100 * p.Output + 2000 * p.CacheRead!.Value; }
         bool All(int n, params string[] names) => names.All(name => pricing.Estimate(entry with { Model = name }) == Cost(n));
         bool None(params string[] names) => names.All(name => pricing.Estimate(entry with { Model = name }) is null);
+
+        var other = entry with { Key = "other:test", Model = "Gemini Carbon (High)" };
+        check("Gemini aliases work across providers and in saved readings without overriding IDs, manual prices or reported costs",
+            pricing.Estimate(other) == Cost(24)
+            && pricing.Estimate(other with { PriceModel = "gemini-3-carbon" }) == Cost(23)
+            && pricing.Estimate(other with { Model = "google/gemini-hydrogen" }) == Cost(27)
+            && pricing.Estimate(other with { Model = "gemini-4-helium" }) == Cost(28)
+            && pricing.Estimate(entry with { Model = other.Model, PriceModel = "gemini-carbon" }) == Cost(24)
+            && pricing.Estimate(other with { Model = "gemini-5-carbon" }) is null
+            && pricing.Estimate(other with { Model = "other/gemini-carbon" }) is null
+            && pricing.Estimate(other with { Model = "gemini-carbon:batch" }) is null
+            && pricing.Estimate(other with { ReportedCostUsd = 7m }) == 7m
+            && pricing.TrySetManual("gemini-carbon", Price(30), false, out _) && pricing.Estimate(other) == Cost(30));
 
         check("Antigravity prefix pricing matches longest prefix, orchestrator family, and manual overrides while guarding tiers, minor versions, and non-Antigravity sources",
             All(5, "anthropic/claude-opus-5.5-thinking", "Claude-Opus-5-5-HIGH") && All(21, "claude-opus-5-high")

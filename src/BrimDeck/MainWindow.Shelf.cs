@@ -123,6 +123,7 @@ public partial class MainWindow
     // Stops Shelf-owned timers and clears selection/transient state when the Clipboard page is released or the window closes.
     internal void ReleaseShelfPageState()
     {
+        _tileNames.Clear();
         _shareSettle?.Stop(); _shareSettle = null;
         _flashTimer?.Stop(); _flashTimer = null; _flash = null;
         _fileClickWait?.Stop(); _fileClickWait = null; _fileClickPending = null;
@@ -236,6 +237,7 @@ public partial class MainWindow
     // Rows and controls from the previous layout can keep their whole detached visual tree alive through their parent.
     private void ClearShelfRows()
     {
+        _pendingTiles.Clear();
         _shelfRows.Clear(); _rowRules.Clear(); _shelfTimes.Clear(); _shelfFacts.Clear(); _shelfTabs.Clear();
         _fileFrame = null; _fileTotal = null; _divider = null; _acrossViewer = null; _acrossGlide = null;
     }
@@ -347,6 +349,13 @@ public partial class MainWindow
     internal static T PassWheel<T>(T viewer) where T : ScrollViewer
     {
         viewer.AddHandler(MouseWheelEvent, new MouseWheelEventHandler((_, e) => { if (viewer.ScrollableHeight < 1) e.Handled = false; }), true);
+        return viewer;
+    }
+    // The notice page's lists and texts glide with a mouse wheel's notches and follow a touchpad (WheelGlide), a notch as far as
+    // a bare scroll viewer went.
+    internal static T Glide<T>(T viewer) where T : ScrollViewer
+    {
+        _ = new WheelGlide(viewer, WheelGlide.Notch);
         return viewer;
     }
     // A list scrolls inside its column (ShelfRowList, which starts 8 DIP left of the column so a row's background reaches past its
@@ -830,12 +839,20 @@ public partial class MainWindow
         if (_flash is { } flash && flash.Id == clip.Id && flash.Until > Environment.TickCount64) ShowFlash(frame, aux, flash.Text);
         return frame;
     }
-    // An entry's picture in the frame given, which is `width` wide: decoded off this thread (ShelfService.Thumb), the frame shows
-    // it when it arrives, and what was read before meanwhile.
-    private void ShowThumb(Border frame, Guid id, double width)
+    // An entry's picture in the frame given, `width` by `height`: decoded off this thread (ShelfService.Thumb), the frame shows
+    // it when it arrives, and what was read before meanwhile. It is decoded at the device pixels it covers, the panel's scale
+    // included; filling the frame (UniformToFill), a picture wider than the frame's shape is as wide as the frame's height makes
+    // it, its sides cut. Decoded at twice the frame's width, it was stretched once the display's and the panel's scales came to
+    // more than two (150 % each), and down a wide picture cut to fill its frame.
+    private void ShowThumb(Border frame, ClipEntry clip, double width, double height)
     {
         void Show(System.Windows.Media.Imaging.BitmapSource? picture) { if (picture is not null) frame.Background = new ImageBrush(picture) { Stretch = Stretch.UniformToFill }; }
-        Show(_app.Shelf.Thumb(id, (int)Math.Ceiling(width * 2), Show));
+        double shape = clip.PixelHeight > 0 ? (double)clip.PixelWidth / clip.PixelHeight : 0;
+        double across = shape > 0 ? Math.Max(width, height * shape) : width;
+        int pixels = (int)Math.Ceiling(across * VisualTreeHelper.GetDpi(this).DpiScaleX * Math.Max(1, _scale));
+        // No more than the picture has.
+        if (clip.PixelWidth > 0) pixels = Math.Min(pixels, clip.PixelWidth);
+        Show(_app.Shelf.Thumb(clip.Id, Math.Max(1, pixels), Show));
     }
     private FrameworkElement ClipContent(ClipEntry clip, ShelfLayout layout, bool two, (string First, int More) firstLine)
     {
@@ -846,8 +863,8 @@ public partial class MainWindow
             case ClipKind.Image:
             {
                 var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                var thumb = new Border { Width = layout.Thumb, Height = layout.ThumbHeight, CornerRadius = new CornerRadius(Look.Corner(3)), Background = UI.Brush(Look.Fill), ClipToBounds = true, VerticalAlignment = VerticalAlignment.Center };
-                ShowThumb(thumb, clip.Id, layout.Thumb);
+                var thumb = new ClipBorder { Width = layout.Thumb, Height = layout.ThumbHeight, CornerRadius = new CornerRadius(Look.Corner(3)), Background = UI.Brush(Look.Fill), ClipToBounds = true, VerticalAlignment = VerticalAlignment.Center };
+                ShowThumb(thumb, clip, layout.Thumb, layout.ThumbHeight);
                 panel.Children.Add(thumb);
                 panel.Children.Add(Label(Loc.T("图片", "Picture") + $"  {clip.PixelWidth}×{clip.PixelHeight}", layout.Aux, Look.Secondary, HorizontalAlignment.Left, left: 8));
                 return panel;
@@ -892,7 +909,8 @@ public partial class MainWindow
     {
         var block = new BrowserLabel { FontFamily = mono ? MonoFont : UI.PanelFont, FontSize = mono ? size - .5 : size, Foreground = UI.Brush(color),
             VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
-        AddHighlighted(block.Inlines, text, color);
+        if (!Searching) block.Text = text;
+        else AddHighlighted(block.Inlines, text, color);
         return block;
     }
     // The search's matches on a blue background.
@@ -941,7 +959,7 @@ public partial class MainWindow
             stem.Inlines.Clear(); AddHighlighted(stem.Inlines, file.Name[..^extension.Length], Look.Primary);
             ext.Inlines.Clear(); AddHighlighted(ext.Inlines, extension, Look.Primary);
         }
-        var name = new DockPanel { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Opacity = exists ? 1 : .45 };
+        var name = new ClipDockPanel { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Opacity = exists ? 1 : .45 };
         DockPanel.SetDock(ext, System.Windows.Controls.Dock.Right);
         name.Children.Add(ext); name.Children.Add(stem);
         // The whole name, after a moment, when the row shows only part of it (WholeNameTip).
@@ -1068,7 +1086,7 @@ public partial class MainWindow
         ContextMenu? heldBy = null;
         frame.MouseEnter += (_, _) => { if (!flashing()) frame.Background = picked ? rest : UI.Brush(Look.Hex("hover")); if (!flashing()) ShowMore(aux, true); };
         frame.MouseLeave += (_, _) => { pressed = null; if (!flashing() && heldBy is null) { frame.Background = rest; ShowMore(aux, false); } };
-        frame.MouseLeftButtonDown += (_, e) => { pressed = e.GetPosition(frame); if (!flashing()) frame.Background = picked ? rest : UI.Brush(Look.Hex("pressed")); e.Handled = true; };
+        frame.MouseLeftButtonDown += (_, e) => { pressed = PixelClip.Position(e, frame); if (!flashing()) frame.Background = picked ? rest : UI.Brush(Look.Hex("pressed")); e.Handled = true; };
         frame.MouseLeftButtonUp += (_, e) =>
         {
             if (pressed is null) return;
@@ -1094,7 +1112,7 @@ public partial class MainWindow
             frame.MouseMove += (_, e) =>
             {
                 if (pressed is not { } start || e.LeftButton != MouseButtonState.Pressed) return;
-                var now = e.GetPosition(frame);
+                var now = PixelClip.Position(e, frame);
                 if (Math.Abs(now.X - start.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(now.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
                 pressed = null; frame.Background = rest;
                 var data = drag();
@@ -1120,18 +1138,18 @@ public partial class MainWindow
                 if (ShelfFiles.Exists(rowFile.Path)) OpenFile(rowFile.Path);
                 return;
             }
-            start = e.GetPosition(source);
+            start = PixelClip.Position(e, source);
         }
         if (rowFile is null) source.PreviewMouseLeftButtonDown += LeftDown;
         else source.MouseLeftButtonDown += LeftDown;
-        source.PreviewMouseRightButtonDown += (_, e) => { if (_draggingOut) return; right = true; suppressMenu = false; start = e.GetPosition(source); };
+        source.PreviewMouseRightButtonDown += (_, e) => { if (_draggingOut) return; right = true; suppressMenu = false; start = PixelClip.Position(e, source); };
         source.PreviewMouseRightButtonUp += (_, e) => { start = null; if (suppressMenu) { e.Handled = true; suppressMenu = false; } };
         source.PreviewMouseLeftButtonUp += (_, _) => start = null;
         source.MouseLeave += (_, e) => { if ((right ? e.RightButton : e.LeftButton) != MouseButtonState.Pressed) start = null; };
         source.PreviewMouseMove += (_, e) =>
         {
             if (_draggingOut || start is not { } from || (right ? e.RightButton : e.LeftButton) != MouseButtonState.Pressed) return;
-            var now = e.GetPosition(source);
+            var now = PixelClip.Position(e, source);
             if (Math.Abs(now.X - from.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(now.Y - from.Y) < SystemParameters.MinimumVerticalDragDistance) return;
             start = null;
             var list = files();
@@ -1270,11 +1288,11 @@ public partial class MainWindow
 
     // ---- Actions ----
     private void PasteClip(ClipEntry clip, bool plain = false)
-        => _app.Shelf.Paste(_app.Shelf.ClipData(clip, plain), result => Flash(clip.Id, PasteWord(result)));
+        => _app.Shelf.Paste(clip, plain, result => Flash(clip.Id, PasteWord(result)));
     // Copied again, the entry moves to the top as any new copy does, and the list shows it there.
     private void CopyClip(ClipEntry clip)
     {
-        if (!_app.Shelf.Put(_app.Shelf.ClipData(clip))) { Flash(clip.Id, ClipboardBusyWord); return; }
+        if (!_app.Shelf.Copy(clip)) { Flash(clip.Id, ClipboardBusyWord); return; }
         Shelf.Recopied(ShelfData, clip, DateTimeOffset.Now);
         _clipOffset = 0;
         Flash(clip.Id, Loc.T("已复制", "Copied"));
@@ -1540,19 +1558,30 @@ public partial class MainWindow
         TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap, Margin = new Thickness(left, top, 0, 0)
     };
     private static readonly Dictionary<(string Font, int Weight), Typeface> TypefaceCache = [];
+    private static readonly Dictionary<(string Text, string Font, double Size, int Weight, double Dpi, string Culture), double> TextWidthCache = [];
     private double TextWidth(string text, double size, FontWeight weight, FontFamily? font = null)
     {
+        if (string.IsNullOrEmpty(text)) return 0;
         var family = font ?? UI.PanelFont;
-        var key = (family.Source ?? "", weight.ToOpenTypeWeight());
+        string fontSource = family.Source ?? "";
+        int weightCode = weight.ToOpenTypeWeight();
+        double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        var culture = CultureInfo.CurrentUICulture;
+        var widthKey = (text, fontSource, size, weightCode, dpi, culture.Name);
+        if (TextWidthCache.TryGetValue(widthKey, out double cached)) return cached;
+        var key = (fontSource, weightCode);
         if (!TypefaceCache.TryGetValue(key, out var typeface))
         {
             if (TypefaceCache.Count > 64) TypefaceCache.Clear();
             typeface = new Typeface(family, FontStyles.Normal, weight, FontStretches.Normal);
             TypefaceCache[key] = typeface;
         }
-        var formatted = new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, typeface,
-            size, Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip);
-        return formatted.WidthIncludingTrailingWhitespace;
+        var formatted = new FormattedText(text, culture, FlowDirection.LeftToRight, typeface,
+            size, Brushes.White, dpi);
+        double width = formatted.WidthIncludingTrailingWhitespace;
+        if (TextWidthCache.Count >= 2048) TextWidthCache.Clear();
+        TextWidthCache[widthKey] = width;
+        return width;
     }
     // "常用"'s star: outlined in the menus, filled where it marks an entry.
     private const string StarData = "M 8,1.8 L 9.9,5.7 L 14.2,6.3 L 11.1,9.3 L 11.8,13.6 L 8,11.6 L 4.2,13.6 L 4.9,9.3 L 1.8,6.3 L 6.1,5.7 Z";
