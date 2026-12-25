@@ -1,5 +1,5 @@
 # Runs the CI check suites in parallel after a Release build (or --no-build).
-# Core, Media, Windows (--hosted), IslandChecks (line / placement / agent-icons) and panel text
+# Core, Media, Windows (--hosted), IslandChecks (clipboard / line / placement / agent-icons) and panel text
 # backdrops share one machine; wall time is roughly the slowest suite instead of their sum.
 param(
     [switch]$NoBuild,
@@ -26,6 +26,7 @@ try {
         @{ Name = 'Core'; Args = @('run', '--project', 'tests/BrimDeck.Tests', '-c', 'Release', '--no-build') }
         @{ Name = 'Media'; Args = @('run', '--project', 'tests/BrimDeck.MediaTests', '-c', 'Release', '--no-build') }
         @{ Name = 'Windows'; Args = @('run', '--project', 'tests/BrimDeck.WindowsTests', '-c', 'Release', '--no-build', '--', '--hosted') }
+        @{ Name = 'IslandClipboard'; Args = @('run', '--project', 'tests/BrimDeck.IslandChecks', '-c', 'Release', '-p:Platform=x64', '--no-build', '--', 'clipboard') }
         @{ Name = 'IslandLine'; Args = @('run', '--project', 'tests/BrimDeck.IslandChecks', '-c', 'Release', '-p:Platform=x64', '--no-build', '--', 'line') }
         @{ Name = 'IslandPlacement'; Args = @('run', '--project', 'tests/BrimDeck.IslandChecks', '-c', 'Release', '-p:Platform=x64', '--no-build', '--', 'placement') }
         @{ Name = 'IslandAgentIcons'; Args = @('run', '--project', 'tests/BrimDeck.IslandChecks', '-c', 'Release', '-p:Platform=x64', '--no-build', '--', 'agent-icons') }
